@@ -1,0 +1,850 @@
+rules_version = '2';
+
+// ===============================================================
+// JobPrep Pro (job-preparations) — Cloud Firestore Security Rules
+// ===============================================================
+//
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: adminConfig (singleton doc: adminConfig/access)
+// Document ID: "access"
+// Purpose: Zero-trust admin verification probe (read-only for verified admins).
+//
+// Collection: admins
+// Document ID: {adminId} (Firebase Auth UID)
+// Fields:
+//   - uid: string (optional, must equal adminId, <= 128 chars)
+//   - email: string (optional, valid email, <= 254 chars)
+//   - name: string (optional, <= 120 chars)
+//   - role: string (optional, must be 'admin')
+//   - active: bool (optional)
+//   - addedBy / grantedBy / createdBy: string (optional, <= 128 chars)
+//   - addedAt / grantedAt / createdAt / updatedAt: timestamp | ISO-8601 string (optional)
+//   - notes: string (optional, <= 500 chars)
+//
+// Collection: users
+// Document ID: {uid} (Firebase Auth UID)
+// Fields:
+//   - uid: string (required, immutable, must equal {uid}, <= 128 chars)
+//   - name: string (required, 1..120 chars)
+//   - email: string (required, valid email, <= 254 chars)
+//   - photoURL: string | null (optional, empty or http(s) URL <= 1024 chars)
+//   - role: string (required, 'student' | 'admin'; student create locked to 'student', immutable for non-admins)
+//   - batchIds: list<string> (required, <= 20 items; <= 5 on student create; immutable for non-admins)
+//   - targetExamDate: string | null (optional, <= 32 chars)
+//   - createdAt: timestamp | ISO-8601 string (required, immutable)
+//   - lastActiveAt: timestamp | ISO-8601 string (required)
+//   - updatedAt: timestamp | ISO-8601 string (optional)
+//
+// Collection: batches
+// Document ID: {batchId}
+// Fields:
+//   - batchId: string (required, immutable, must equal {batchId}, <= 100 chars)
+//   - name: string (required, 1..160 chars)
+//   - code: string (required, 1..40 chars)
+//   - examDate: string (required, 8..32 chars, YYYY-MM-DD)
+//   - description: string (required, <= 2000 chars)
+//   - totalMarks: number (required, 1..1000)
+//   - passMark: number (required, 0..totalMarks)
+//   - safeMeritMark: number (required, passMark..totalMarks)
+//   - createdAt: timestamp | ISO-8601 string (required, immutable)
+//   - updatedAt: timestamp | ISO-8601 string (optional)
+//
+// Collection: exams
+// Document ID: {examId}
+// Fields:
+//   - examId: string (required, immutable, must equal {examId}, <= 120 chars)
+//   - title: string (required, 1..240 chars)
+//   - subtitle: string | null (optional, <= 400 chars)
+//   - format: string (required, 'mcq' | 'written')
+//   - durationMin: number (required, 5..240)
+//   - totalMarks: number (required, 1..1000)
+//   - passMarks: number (required, 0..totalMarks)
+//   - negativeMark: number (required, 0..2)
+//   - batchIds: list<string> (required, <= 20 items)
+//   - status: string (required, 'draft' | 'published' | 'archived')
+//   - questionCount: int (required, 0..500)
+//   - sectionBudgets: map (optional, keys subset of EXAM_SUBJECTS)
+//   - instructions: string | null (optional, <= 4000 chars)
+//   - createdBy: string (required, immutable, 1..128 chars)
+//   - createdAt: timestamp | ISO-8601 string (required, immutable)
+//   - updatedAt: timestamp | ISO-8601 string (required)
+//
+// Subcollection Document: exams/{examId}/paper/questions
+//   Public questions WITHOUT answer keys or rubrics.
+//   - examId: string (required, immutable, must equal {examId})
+//   - format: string (required, 'mcq' | 'written')
+//   - mcqQuestions: list (optional, <= 250 items)
+//   - writtenQuestions: list (optional, <= 100 items)
+//   - updatedAt: timestamp | ISO-8601 string (required)
+//
+// Subcollection Document: exams/{examId}/paper/answerKey
+//   Secret MCQ answer keys & written rubrics. Anti-cheat gated until attempt is submitted/graded.
+//   - examId: string (required, immutable, must equal {examId})
+//   - format: string (required, 'mcq' | 'written')
+//   - mcqAnswers: map (optional, <= 250 entries)
+//   - writtenRubrics: map (optional, <= 100 entries)
+//   - updatedAt: timestamp | ISO-8601 string (required)
+//
+// Collection: attempts
+// Document ID: {attemptId} (deterministic: "${examId}_${uid}")
+// Fields:
+//   - attemptId: string (required, immutable, must equal "${examId}_${uid}")
+//   - uid: string (required, immutable, owner UID, <= 128 chars)
+//   - studentName: string (required, immutable for owner, 1..120 chars)
+//   - studentEmail: string (required, immutable for owner, valid email)
+//   - examId: string (required, immutable, 1..120 chars)
+//   - examTitle: string (required, immutable for owner, 1..240 chars)
+//   - format: string (required, immutable for owner, 'mcq' | 'written')
+//   - status: string (required, 'in_progress' | 'submitted' | 'graded')
+//   - startedAt: timestamp (required, immutable, == request.time on create)
+//   - submittedAt: timestamp | null (optional, == request.time on submit, immutable after)
+//   - durationMin: number (required, immutable for owner, 5..240)
+//   - negativeMark: number (required, immutable for owner, 0..2)
+//   - totalMarks: number (required, immutable for owner, 1..1000)
+//   - answers: map (required, <= 250 entries; immutable after submit for owner)
+//   - markedForReview: list (optional, <= 250 items; immutable after submit for owner)
+//   - writtenResponses: map (optional, <= 100 entries; immutable after submit for owner)
+//   - writtenAttachments: list (optional, <= 20 items; immutable after submit for owner)
+//   - score: number (required, -2000..maxScore; 0 while in_progress)
+//   - maxScore: number (required, immutable for owner, 0..1000)
+//   - correctCount / wrongCount / skippedCount: int | null (optional, 0..500)
+//   - subjectScores: map (required, keys subset of EXAM_SUBJECTS)
+//   - selfScores: map (optional, <= 100 entries)
+//   - adminScores: map (optional, <= 100 entries; admin-only)
+//   - adminSectionScores: map (optional, keys subset of EXAM_SUBJECTS; admin-only)
+//   - adminFeedback: string | null (optional, <= 10000 chars; admin-only)
+//   - gradedBy: string | null (optional, <= 128 chars; admin-only)
+//   - gradedAt: timestamp | ISO-8601 string | null (optional; admin-only)
+//   - updatedAt: timestamp (required, == request.time on create and update)
+//
+// Collection: study_plans
+// Document ID: {planId}
+// Fields:
+//   - planId: string (required, immutable, must equal {planId}, <= 120 chars)
+//   - batchId: string (required, 1..100 chars)
+//   - title: string (required, 1..200 chars)
+//   - subtitle: string (required, <= 400 chars)
+//   - dailyHours: number (required, > 0 && <= 24)
+//   - days: list (required, <= 120 items)
+//   - createdAt: timestamp | ISO-8601 string (optional)
+//   - updatedAt: timestamp | ISO-8601 string (required)
+//
+// Collection: user_progress
+// Document ID: {uid} (Firebase Auth UID)
+// Fields:
+//   - uid: string (required, immutable, must equal {uid}, <= 128 chars)
+//   - completedTaskIds: list (required, <= 2000 items)
+//   - mistakeQuestionIds: list (required, <= 2000 items)
+//   - mistakes: map (required, <= 2000 entries)
+//   - completedDiagnosticTaskIds: list (required, <= 1000 items)
+//   - streakDays: int (required, 0..10000)
+//   - lastStudyDate: string (required, <= 32 chars)
+//   - updatedAt: timestamp (required, == request.time for owner writes)
+//
+// Collection: diagnostics
+// Document ID: {diagId}
+// Fields:
+//   - diagId: string (required, immutable, must equal {diagId}, <= 120 chars)
+//   - targetUid: string | null (required, null for batch-wide or UID <= 128 chars)
+//   - batchId: string | null (required, null or batchId <= 100 chars)
+//   - targetLabel: string (required, 1..200 chars)
+//   - title: string (required, 1..240 chars)
+//   - summary: string (required, <= 1000 chars)
+//   - format: string (required, 'html' | 'markdown')
+//   - htmlContent: string (required, 1..150000 chars)
+//   - checklistItems: list (required, <= 100 items)
+//   - status: string (required, 'draft' | 'published')
+//   - createdBy: string (required, immutable, 1..128 chars)
+//   - createdAt: timestamp | ISO-8601 string (required, immutable)
+//   - updatedAt: timestamp | ISO-8601 string (required)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Core Auth & Access Helpers
+    // ===============================================================
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isSignedIn() {
+      return isAuthenticated();
+    }
+
+    function isVerifiedAdmin() {
+      return request.auth != null &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true &&
+        (
+          ('email' in request.auth.token &&
+            request.auth.token.email == 'mehedi.oarcreative@gmail.com') ||
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isDocOwner() {
+      return isSignedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // ===============================================================
+    // Generic Schema & Primitive Validators
+    // ===============================================================
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 1024 &&
+        (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function isOptionalUrlOrEmpty(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] == '' ||
+        isValidUrl(data[field]);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 5 &&
+        email.size() <= 254 &&
+        email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isTimestampOrIsoString(val) {
+      return val is timestamp ||
+        (val is string &&
+          val.size() >= 10 &&
+          val.size() <= 40 &&
+          val.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*'));
+    }
+
+    function isValidSubjectMap(val) {
+      return val is map &&
+        val.keys().hasOnly(['Bangla', 'English', 'Mathematics', 'GK & BBS']);
+    }
+
+    function isValidBatchIdList(val, maxLen) {
+      return val is list &&
+        val.size() <= maxLen &&
+        (val.size() == 0 || (val[0] is string && val[0].size() > 0 && val[0].size() <= 100));
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidAdminDoc(data, adminId) {
+      return hasOnlyAllowedFields([
+          'uid', 'email', 'name', 'role', 'active',
+          'addedBy', 'grantedBy', 'createdBy',
+          'addedAt', 'grantedAt', 'createdAt', 'updatedAt', 'notes'
+        ]) &&
+        (!('uid' in data) || (data.uid is string && data.uid == adminId && data.uid.size() <= 128)) &&
+        (!('email' in data) || data.email == null || isValidEmail(data.email)) &&
+        isOptionalString(data, 'name', 120) &&
+        (!('role' in data) || data.role == 'admin') &&
+        (!('active' in data) || data.active is bool) &&
+        isOptionalString(data, 'addedBy', 128) &&
+        isOptionalString(data, 'grantedBy', 128) &&
+        isOptionalString(data, 'createdBy', 128) &&
+        (!('addedAt' in data) || data.addedAt == null || isTimestampOrIsoString(data.addedAt)) &&
+        (!('grantedAt' in data) || data.grantedAt == null || isTimestampOrIsoString(data.grantedAt)) &&
+        (!('createdAt' in data) || data.createdAt == null || isTimestampOrIsoString(data.createdAt)) &&
+        (!('updatedAt' in data) || data.updatedAt == null || isTimestampOrIsoString(data.updatedAt)) &&
+        isOptionalString(data, 'notes', 500);
+    }
+
+    function isValidUser(data, uid) {
+      return hasOnlyAllowedFields([
+          'uid', 'name', 'email', 'photoURL', 'role', 'batchIds',
+          'targetExamDate', 'createdAt', 'lastActiveAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'uid', 'name', 'email', 'role', 'batchIds', 'createdAt', 'lastActiveAt'
+        ]) &&
+        isNonEmptyString(data.uid, 128) &&
+        data.uid == uid &&
+        isNonEmptyString(data.name, 120) &&
+        isValidEmail(data.email) &&
+        isOptionalUrlOrEmpty(data, 'photoURL') &&
+        data.role in ['student', 'admin'] &&
+        isValidBatchIdList(data.batchIds, 20) &&
+        isOptionalString(data, 'targetExamDate', 32) &&
+        isTimestampOrIsoString(data.createdAt) &&
+        isTimestampOrIsoString(data.lastActiveAt) &&
+        (!('updatedAt' in data) || data.updatedAt == null || isTimestampOrIsoString(data.updatedAt));
+    }
+
+    function isValidBatch(data, batchId) {
+      return hasOnlyAllowedFields([
+          'batchId', 'name', 'code', 'examDate', 'description',
+          'totalMarks', 'passMark', 'safeMeritMark', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'batchId', 'name', 'code', 'examDate', 'description',
+          'totalMarks', 'passMark', 'safeMeritMark', 'createdAt'
+        ]) &&
+        isNonEmptyString(data.batchId, 100) &&
+        data.batchId == batchId &&
+        isNonEmptyString(data.name, 160) &&
+        isNonEmptyString(data.code, 40) &&
+        data.examDate is string && data.examDate.size() >= 8 && data.examDate.size() <= 32 &&
+        data.description is string && data.description.size() <= 2000 &&
+        data.totalMarks is number && data.totalMarks >= 1 && data.totalMarks <= 1000 &&
+        data.passMark is number && data.passMark >= 0 && data.passMark <= data.totalMarks &&
+        data.safeMeritMark is number && data.safeMeritMark >= data.passMark && data.safeMeritMark <= data.totalMarks &&
+        isTimestampOrIsoString(data.createdAt) &&
+        (!('updatedAt' in data) || data.updatedAt == null || isTimestampOrIsoString(data.updatedAt));
+    }
+
+    function isValidExam(data, examId) {
+      return hasOnlyAllowedFields([
+          'examId', 'title', 'subtitle', 'format', 'durationMin',
+          'totalMarks', 'passMarks', 'negativeMark', 'batchIds', 'status',
+          'questionCount', 'sectionBudgets', 'instructions',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'examId', 'title', 'format', 'durationMin', 'totalMarks',
+          'passMarks', 'negativeMark', 'batchIds', 'status',
+          'questionCount', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.examId, 120) &&
+        data.examId == examId &&
+        isNonEmptyString(data.title, 240) &&
+        isOptionalString(data, 'subtitle', 400) &&
+        data.format in ['mcq', 'written'] &&
+        data.status in ['draft', 'published', 'archived'] &&
+        data.durationMin is number && data.durationMin >= 5 && data.durationMin <= 240 &&
+        data.totalMarks is number && data.totalMarks >= 1 && data.totalMarks <= 1000 &&
+        data.passMarks is number && data.passMarks >= 0 && data.passMarks <= data.totalMarks &&
+        data.negativeMark is number && data.negativeMark >= 0 && data.negativeMark <= 2 &&
+        isValidBatchIdList(data.batchIds, 20) &&
+        data.questionCount is int && data.questionCount >= 0 && data.questionCount <= 500 &&
+        (!('sectionBudgets' in data) || data.sectionBudgets == null || isValidSubjectMap(data.sectionBudgets)) &&
+        isOptionalString(data, 'instructions', 4000) &&
+        isNonEmptyString(data.createdBy, 128) &&
+        isTimestampOrIsoString(data.createdAt) &&
+        isTimestampOrIsoString(data.updatedAt);
+    }
+
+    function isValidExamPaper(data, examId) {
+      return hasOnlyAllowedFields([
+          'examId', 'format', 'mcqQuestions', 'writtenQuestions', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['examId', 'format', 'updatedAt']) &&
+        isNonEmptyString(data.examId, 120) &&
+        data.examId == examId &&
+        data.format in ['mcq', 'written'] &&
+        (!('mcqQuestions' in data) || data.mcqQuestions == null || (data.mcqQuestions is list && data.mcqQuestions.size() <= 250)) &&
+        (!('writtenQuestions' in data) || data.writtenQuestions == null || (data.writtenQuestions is list && data.writtenQuestions.size() <= 100)) &&
+        isTimestampOrIsoString(data.updatedAt);
+    }
+
+    function isValidAnswerKey(data, examId) {
+      return hasOnlyAllowedFields([
+          'examId', 'format', 'mcqAnswers', 'writtenRubrics', 'updatedAt'
+        ]) &&
+        hasRequiredFields(['examId', 'format', 'updatedAt']) &&
+        isNonEmptyString(data.examId, 120) &&
+        data.examId == examId &&
+        data.format in ['mcq', 'written'] &&
+        (!('mcqAnswers' in data) || data.mcqAnswers == null || (data.mcqAnswers is map && data.mcqAnswers.size() <= 250)) &&
+        (!('writtenRubrics' in data) || data.writtenRubrics == null || (data.writtenRubrics is map && data.writtenRubrics.size() <= 100)) &&
+        isTimestampOrIsoString(data.updatedAt);
+    }
+
+    function isValidAttempt(data, attemptId) {
+      return hasOnlyAllowedFields([
+          'attemptId', 'uid', 'studentName', 'studentEmail',
+          'examId', 'examTitle', 'format', 'status',
+          'startedAt', 'submittedAt', 'durationMin', 'negativeMark', 'totalMarks',
+          'answers', 'markedForReview', 'writtenResponses', 'writtenAttachments',
+          'score', 'maxScore', 'correctCount', 'wrongCount', 'skippedCount',
+          'subjectScores', 'selfScores',
+          'adminScores', 'adminSectionScores', 'adminFeedback', 'gradedBy', 'gradedAt',
+          'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'attemptId', 'uid', 'studentName', 'studentEmail',
+          'examId', 'examTitle', 'format', 'status',
+          'startedAt', 'durationMin', 'negativeMark', 'totalMarks',
+          'answers', 'score', 'maxScore', 'subjectScores', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.attemptId, 260) &&
+        data.attemptId == attemptId &&
+        data.attemptId == data.examId + '_' + data.uid &&
+        isNonEmptyString(data.uid, 128) &&
+        isNonEmptyString(data.studentName, 120) &&
+        isValidEmail(data.studentEmail) &&
+        isNonEmptyString(data.examId, 120) &&
+        isNonEmptyString(data.examTitle, 240) &&
+        data.format in ['mcq', 'written'] &&
+        data.status in ['in_progress', 'submitted', 'graded'] &&
+        data.startedAt is timestamp &&
+        (!('submittedAt' in data) || data.submittedAt == null || data.submittedAt is timestamp) &&
+        data.durationMin is number && data.durationMin >= 5 && data.durationMin <= 240 &&
+        data.negativeMark is number && data.negativeMark >= 0 && data.negativeMark <= 2 &&
+        data.totalMarks is number && data.totalMarks >= 1 && data.totalMarks <= 1000 &&
+        data.answers is map && data.answers.size() <= 250 &&
+        (!('markedForReview' in data) || data.markedForReview == null || (data.markedForReview is list && data.markedForReview.size() <= 250)) &&
+        (!('writtenResponses' in data) || data.writtenResponses == null || (data.writtenResponses is map && data.writtenResponses.size() <= 100)) &&
+        (!('writtenAttachments' in data) || data.writtenAttachments == null || (data.writtenAttachments is list && data.writtenAttachments.size() <= 20)) &&
+        data.maxScore is number && data.maxScore >= 0 && data.maxScore <= 1000 &&
+        data.score is number && data.score >= -2000 && data.score <= data.maxScore &&
+        (!('correctCount' in data) || data.correctCount == null || (data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 500)) &&
+        (!('wrongCount' in data) || data.wrongCount == null || (data.wrongCount is int && data.wrongCount >= 0 && data.wrongCount <= 500)) &&
+        (!('skippedCount' in data) || data.skippedCount == null || (data.skippedCount is int && data.skippedCount >= 0 && data.skippedCount <= 500)) &&
+        isValidSubjectMap(data.subjectScores) &&
+        (!('selfScores' in data) || data.selfScores == null || (data.selfScores is map && data.selfScores.size() <= 100)) &&
+        (!('adminScores' in data) || data.adminScores == null || (data.adminScores is map && data.adminScores.size() <= 100)) &&
+        (!('adminSectionScores' in data) || data.adminSectionScores == null || isValidSubjectMap(data.adminSectionScores)) &&
+        isOptionalString(data, 'adminFeedback', 10000) &&
+        isOptionalString(data, 'gradedBy', 128) &&
+        (!('gradedAt' in data) || data.gradedAt == null || isTimestampOrIsoString(data.gradedAt)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function hasNoAdminGradingFields(data) {
+      return !('adminScores' in data) &&
+        !('adminSectionScores' in data) &&
+        !('adminFeedback' in data) &&
+        !('gradedBy' in data) &&
+        !('gradedAt' in data);
+    }
+
+    function adminGradingFieldsUntouched() {
+      return areImmutableFieldsUnchanged([
+        'adminScores', 'adminSectionScores', 'adminFeedback', 'gradedBy', 'gradedAt'
+      ]);
+    }
+
+    function matchesPublishedParentExam(data) {
+      let examPath = /databases/$(database)/documents/exams/$(data.examId);
+      return exists(examPath) &&
+        get(examPath).data.status == 'published' &&
+        data.format == get(examPath).data.format &&
+        data.durationMin == get(examPath).data.durationMin &&
+        data.negativeMark == get(examPath).data.negativeMark &&
+        data.totalMarks == get(examPath).data.totalMarks;
+    }
+
+    function attemptOwnerCoreImmutable() {
+      return incoming().attemptId == existing().attemptId &&
+        incoming().uid == existing().uid &&
+        incoming().studentName == existing().studentName &&
+        incoming().studentEmail == existing().studentEmail &&
+        incoming().examId == existing().examId &&
+        incoming().examTitle == existing().examTitle &&
+        incoming().format == existing().format &&
+        incoming().startedAt == existing().startedAt &&
+        incoming().durationMin == existing().durationMin &&
+        incoming().negativeMark == existing().negativeMark &&
+        incoming().totalMarks == existing().totalMarks &&
+        incoming().maxScore == existing().maxScore &&
+        incoming().updatedAt == request.time;
+    }
+
+    function isValidStudyPlan(data, planId) {
+      return hasOnlyAllowedFields([
+          'planId', 'batchId', 'title', 'subtitle', 'dailyHours', 'days',
+          'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'planId', 'batchId', 'title', 'subtitle', 'dailyHours', 'days', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.planId, 120) &&
+        data.planId == planId &&
+        isNonEmptyString(data.batchId, 100) &&
+        isNonEmptyString(data.title, 200) &&
+        data.subtitle is string && data.subtitle.size() <= 400 &&
+        data.dailyHours is number && data.dailyHours > 0 && data.dailyHours <= 24 &&
+        data.days is list && data.days.size() <= 120 &&
+        (!('createdAt' in data) || data.createdAt == null || isTimestampOrIsoString(data.createdAt)) &&
+        isTimestampOrIsoString(data.updatedAt);
+    }
+
+    function isValidUserProgress(data, uid) {
+      return hasOnlyAllowedFields([
+          'uid', 'completedTaskIds', 'mistakeQuestionIds', 'mistakes',
+          'completedDiagnosticTaskIds', 'streakDays', 'lastStudyDate', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'uid', 'completedTaskIds', 'mistakeQuestionIds', 'mistakes',
+          'completedDiagnosticTaskIds', 'streakDays', 'lastStudyDate', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.uid, 128) &&
+        data.uid == uid &&
+        data.completedTaskIds is list && data.completedTaskIds.size() <= 2000 &&
+        data.mistakeQuestionIds is list && data.mistakeQuestionIds.size() <= 2000 &&
+        data.mistakes is map && data.mistakes.size() <= 2000 &&
+        data.completedDiagnosticTaskIds is list && data.completedDiagnosticTaskIds.size() <= 1000 &&
+        data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 10000 &&
+        data.lastStudyDate is string && data.lastStudyDate.size() <= 32 &&
+        isTimestampOrIsoString(data.updatedAt);
+    }
+
+    function isValidDiagnostic(data, diagId) {
+      return hasOnlyAllowedFields([
+          'diagId', 'targetUid', 'batchId', 'targetLabel', 'title', 'summary',
+          'format', 'htmlContent', 'checklistItems', 'status',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        hasRequiredFields([
+          'diagId', 'targetUid', 'batchId', 'targetLabel', 'title', 'summary',
+          'format', 'htmlContent', 'checklistItems', 'status',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyString(data.diagId, 120) &&
+        data.diagId == diagId &&
+        (data.targetUid == null || isNonEmptyString(data.targetUid, 128)) &&
+        (data.batchId == null || isNonEmptyString(data.batchId, 100)) &&
+        isNonEmptyString(data.targetLabel, 200) &&
+        isNonEmptyString(data.title, 240) &&
+        data.summary is string && data.summary.size() <= 1000 &&
+        data.format in ['html', 'markdown'] &&
+        isNonEmptyString(data.htmlContent, 150000) &&
+        data.checklistItems is list && data.checklistItems.size() <= 100 &&
+        data.status in ['draft', 'published'] &&
+        isNonEmptyString(data.createdBy, 128) &&
+        isTimestampOrIsoString(data.createdAt) &&
+        isTimestampOrIsoString(data.updatedAt);
+    }
+
+    // ===============================================================
+    // 1. Admin Verification Probe & Registry
+    // ===============================================================
+
+    match /adminConfig/access {
+      allow get: if isVerifiedAdmin();
+      allow list, create, update, delete: if false;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isOwner(adminId) || isVerifiedAdmin();
+      allow list: if isVerifiedAdmin();
+      allow create, update: if isVerifiedAdmin() && isValidAdminDoc(incoming(), adminId);
+      allow delete: if isVerifiedAdmin();
+    }
+
+    // ===============================================================
+    // 2. Users (PII-Protected, Strict Anti-Escalation)
+    // ===============================================================
+
+    match /users/{uid} {
+      allow get: if isOwner(uid) || isVerifiedAdmin();
+      allow list: if isVerifiedAdmin();
+
+      allow create: if isValidUser(incoming(), uid) && (
+        isVerifiedAdmin() ||
+        (
+          isOwner(uid) &&
+          uidUnchanged() &&
+          incoming().uid == uid &&
+          incoming().role == 'student' &&
+          incoming().batchIds is list &&
+          incoming().batchIds.size() <= 5
+        )
+      );
+
+      allow update: if isValidUser(incoming(), uid) && (
+        (
+          isVerifiedAdmin() &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt
+        ) ||
+        (
+          isOwner(uid) &&
+          uidNotModified() &&
+          incoming().uid == existing().uid &&
+          incoming().role == existing().role &&
+          incoming().batchIds == existing().batchIds &&
+          incoming().createdAt == existing().createdAt
+        )
+      );
+
+      allow delete: if isVerifiedAdmin();
+    }
+
+    // ===============================================================
+    // 3. Batches (Signed-In Read, Admin Manage)
+    // ===============================================================
+
+    match /batches/{batchId} {
+      allow get, list: if isSignedIn();
+      allow create: if isVerifiedAdmin() && isValidBatch(incoming(), batchId);
+      allow update: if isVerifiedAdmin() &&
+        isValidBatch(incoming(), batchId) &&
+        incoming().batchId == existing().batchId &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isVerifiedAdmin();
+    }
+
+    // ===============================================================
+    // 4. Exams & Anti-Cheat Split Paper Subcollection
+    // ===============================================================
+
+    match /exams/{examId} {
+      allow get, list: if isVerifiedAdmin() ||
+        (isSignedIn() && resource.data.status == 'published');
+
+      allow create: if isVerifiedAdmin() && isValidExam(incoming(), examId);
+
+      allow update: if isVerifiedAdmin() &&
+        isValidExam(incoming(), examId) &&
+        incoming().examId == existing().examId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt;
+
+      allow delete: if isVerifiedAdmin();
+
+      // Public question paper (NO answer keys or rubrics)
+      match /paper/questions {
+        allow get: if isVerifiedAdmin() ||
+          (
+            isSignedIn() &&
+            exists(/databases/$(database)/documents/exams/$(examId)) &&
+            get(/databases/$(database)/documents/exams/$(examId)).data.status == 'published'
+          );
+        allow list: if false;
+        allow create: if isVerifiedAdmin() &&
+          existsAfter(/databases/$(database)/documents/exams/$(examId)) &&
+          isValidExamPaper(incoming(), examId);
+        allow update: if isVerifiedAdmin() &&
+          existsAfter(/databases/$(database)/documents/exams/$(examId)) &&
+          isValidExamPaper(incoming(), examId) &&
+          incoming().examId == existing().examId;
+        allow delete: if isVerifiedAdmin();
+      }
+
+      // Secret answer keys & rubrics (CRITICAL ANTI-CHEAT GATE)
+      match /paper/answerKey {
+        allow get: if isVerifiedAdmin() ||
+          (
+            isSignedIn() &&
+            exists(/databases/$(database)/documents/attempts/$(examId + '_' + request.auth.uid)) &&
+            get(/databases/$(database)/documents/attempts/$(examId + '_' + request.auth.uid)).data.status in ['submitted', 'graded']
+          );
+        allow list: if false;
+        allow create: if isVerifiedAdmin() &&
+          existsAfter(/databases/$(database)/documents/exams/$(examId)) &&
+          isValidAnswerKey(incoming(), examId);
+        allow update: if isVerifiedAdmin() &&
+          existsAfter(/databases/$(database)/documents/exams/$(examId)) &&
+          isValidAnswerKey(incoming(), examId) &&
+          incoming().examId == existing().examId;
+        allow delete: if isVerifiedAdmin();
+      }
+    }
+
+    // ===============================================================
+    // 5. Exam Attempts (Deterministic ${examId}_${uid}, State Machine)
+    // ===============================================================
+
+    match /attempts/{attemptId} {
+      allow get: if isVerifiedAdmin() ||
+        (
+          isSignedIn() &&
+          (
+            (resource == null && attemptId.matches('^.+_' + request.auth.uid + '$')) ||
+            (resource != null && isDocOwner())
+          )
+        );
+
+      allow list: if isVerifiedAdmin() || isDocOwner();
+
+      allow create: if isSignedIn() &&
+        isValidAttempt(incoming(), attemptId) &&
+        attemptId == incoming().examId + '_' + request.auth.uid &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'in_progress' &&
+        incoming().startedAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().score == 0 &&
+        (!('submittedAt' in incoming()) || incoming().submittedAt == null) &&
+        hasNoAdminGradingFields(incoming()) &&
+        matchesPublishedParentExam(incoming());
+
+      allow update: if isValidAttempt(incoming(), attemptId) && (
+        // Path 1: Verified Admin grading / moderation
+        (
+          isVerifiedAdmin() &&
+          incoming().attemptId == existing().attemptId &&
+          incoming().uid == existing().uid &&
+          incoming().examId == existing().examId &&
+          incoming().startedAt == existing().startedAt &&
+          incoming().updatedAt == request.time
+        ) ||
+        // Path 2: Student owner strict state machine
+        (
+          isOwner(existing().uid) &&
+          attemptOwnerCoreImmutable() &&
+          (
+            // Case A: Autosave while attempt is in_progress
+            (
+              existing().status == 'in_progress' &&
+              incoming().status == 'in_progress' &&
+              incoming().score == 0 &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'answers', 'markedForReview', 'writtenResponses', 'writtenAttachments', 'updatedAt'
+              ])
+            ) ||
+            // Case B: Submit exam (in_progress -> submitted)
+            (
+              existing().status == 'in_progress' &&
+              incoming().status == 'submitted' &&
+              incoming().submittedAt == request.time &&
+              adminGradingFieldsUntouched()
+            ) ||
+            // Case C: Post-submit MCQ score sync or written self-grading (answers & submittedAt locked)
+            (
+              existing().status == 'submitted' &&
+              incoming().status == 'submitted' &&
+              'submittedAt' in existing() &&
+              incoming().submittedAt == existing().submittedAt &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'score', 'correctCount', 'wrongCount', 'skippedCount',
+                'subjectScores', 'selfScores', 'updatedAt'
+              ]) &&
+              adminGradingFieldsUntouched()
+            )
+          )
+        )
+      );
+
+      // Only verified admins can delete (reset) locked exam attempts
+      allow delete: if isVerifiedAdmin();
+    }
+
+    // ===============================================================
+    // 6. Study Plans (Signed-In Read, Admin Manage)
+    // ===============================================================
+
+    match /study_plans/{planId} {
+      allow get, list: if isSignedIn();
+      allow create: if isVerifiedAdmin() && isValidStudyPlan(incoming(), planId);
+      allow update: if isVerifiedAdmin() &&
+        isValidStudyPlan(incoming(), planId) &&
+        incoming().planId == existing().planId;
+      allow delete: if isVerifiedAdmin();
+    }
+
+    // ===============================================================
+    // 7. User Progress & Mistake Vault (Owner + Admin)
+    // ===============================================================
+
+    match /user_progress/{uid} {
+      allow get: if isOwner(uid) || isVerifiedAdmin();
+      allow list: if isVerifiedAdmin();
+
+      allow create: if isValidUserProgress(incoming(), uid) && (
+        (
+          isOwner(uid) &&
+          uidUnchanged() &&
+          incoming().uid == uid &&
+          incoming().updatedAt == request.time
+        ) ||
+        isVerifiedAdmin()
+      );
+
+      allow update: if isValidUserProgress(incoming(), uid) && (
+        (
+          isOwner(uid) &&
+          uidNotModified() &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time
+        ) ||
+        (
+          isVerifiedAdmin() &&
+          incoming().uid == existing().uid
+        )
+      );
+
+      allow delete: if isOwner(uid) || isVerifiedAdmin();
+    }
+
+    // ===============================================================
+    // 8. Diagnostics (Published Targeted or Batch-Wide Read, Admin Manage)
+    // ===============================================================
+
+    match /diagnostics/{diagId} {
+      allow get, list: if isVerifiedAdmin() ||
+        (
+          isSignedIn() &&
+          resource.data.status == 'published' &&
+          (
+            resource.data.targetUid == request.auth.uid ||
+            resource.data.targetUid == null
+          )
+        );
+
+      allow create: if isVerifiedAdmin() && isValidDiagnostic(incoming(), diagId);
+
+      allow update: if isVerifiedAdmin() &&
+        isValidDiagnostic(incoming(), diagId) &&
+        incoming().diagId == existing().diagId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt;
+
+      allow delete: if isVerifiedAdmin();
+    }
+
+    // ===============================================================
+    // Global Default-Deny Safety Net
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
