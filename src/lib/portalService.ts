@@ -10,6 +10,7 @@ import {
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { db, storage } from './firebase';
@@ -37,325 +38,46 @@ import {
   recordMistakePracticeOutcome,
 } from '../utils/examEngine';
 
-const LOCAL_STORE_KEY = 'jobprep_pro_local_db_v1';
 const DRAFT_PREFIX = 'jobprep_pro_draft_v1_';
-
-export type StorageBackendMode = 'cloud' | 'local';
-
-interface LocalDatabase {
-  users: Record<string, UserProfile>;
-  batches: Record<string, Batch>;
-  exams: Record<string, Exam>;
-  papers: Record<string, ExamPaperPublic>;
-  answerKeys: Record<string, ExamAnswerKeyDoc>;
-  attempts: Record<string, Attempt>;
-  studyPlans: Record<string, StudyPlan>;
-  progress: Record<string, UserProgress>;
-  diagnostics: Record<string, DiagnosticGuide>;
-}
 
 function toIso(val: unknown, fallback = new Date().toISOString()): string {
   if (!val) return fallback;
   if (typeof val === 'string') return val;
   if (val instanceof Timestamp) return val.toDate().toISOString();
-  if (typeof val === 'object' && val !== null && 'toDate' in val && typeof (val as { toDate: () => Date }).toDate === 'function') {
+  if (
+    typeof val === 'object' &&
+    val !== null &&
+    'toDate' in val &&
+    typeof (val as { toDate: () => Date }).toDate === 'function'
+  ) {
     return (val as { toDate: () => Date }).toDate().toISOString();
   }
   return fallback;
 }
 
-function daysAgoIso(days: number): string {
-  return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
-}
-
-function createInitialLocalDb(): LocalDatabase {
-  const users: Record<string, UserProfile> = {
-    'admin-local': {
-      uid: 'admin-local',
-      name: 'Mehedi Hasan (Admin)',
-      email: 'mehedi.oarcreative@gmail.com',
-      role: 'admin',
-      batchIds: ['bbs-sa-jsa-2027', 'govt-grade13-general'],
-      targetExamDate: '2027-02-25',
-      createdAt: daysAgoIso(14),
-      lastActiveAt: new Date().toISOString(),
-    },
-    'student-demo-1': {
-      uid: 'student-demo-1',
-      name: 'Nusrat Jahan Mim',
-      email: 'nusrat.stat.du@gmail.com',
-      role: 'student',
-      batchIds: ['bbs-sa-jsa-2027'],
-      targetExamDate: '2027-02-25',
-      createdAt: daysAgoIso(12),
-      lastActiveAt: daysAgoIso(0),
-    },
-    'student-demo-2': {
-      uid: 'student-demo-2',
-      name: 'Tanvir Ahmed',
-      email: 'tanvir.econ.ru@gmail.com',
-      role: 'student',
-      batchIds: ['bbs-sa-jsa-2027'],
-      targetExamDate: '2027-02-25',
-      createdAt: daysAgoIso(10),
-      lastActiveAt: daysAgoIso(1),
-    },
-    'student-demo-3': {
-      uid: 'student-demo-3',
-      name: 'Farhana Akter',
-      email: 'farhana.math.ju@gmail.com',
-      role: 'student',
-      batchIds: ['bbs-sa-jsa-2027', 'govt-grade13-general'],
-      targetExamDate: '2027-02-25',
-      createdAt: daysAgoIso(9),
-      lastActiveAt: daysAgoIso(6), // Flagged as inactive (>3 days)
-    },
-  };
-
-  // Pre-build realistic sample attempts for cohort analytics & written grading demo
-  const m3Questions = SEED_EXAM_PAPERS['bbs-mock-3-mcq'].mcqQuestions || [];
-  const m3Key = SEED_EXAM_ANSWER_KEYS['bbs-mock-3-mcq'].mcqAnswers || {};
-
-  const buildSampleMcqAnswers = (wrongOrders: number[], skipOrders: number[]) => {
-    const ans: Record<string, number> = {};
-    for (const q of m3Questions) {
-      if (skipOrders.includes(q.order)) continue;
-      const correct = m3Key[q.questionId]?.correctIndex ?? 0;
-      if (wrongOrders.includes(q.order)) {
-        ans[q.questionId] = (correct + 1) % 4;
-      } else {
-        ans[q.questionId] = correct;
-      }
-    }
-    return ans;
-  };
-
-  const s1McqAnswers = buildSampleMcqAnswers([2, 16, 23, 24, 39, 43, 47, 50, 56, 61], [35, 48]);
-  const s1Graded = gradeMcqAttempt(m3Questions, m3Key, s1McqAnswers, 0.25);
-
-  const s2McqAnswers = buildSampleMcqAnswers([2, 5, 16, 21, 24, 28, 39, 43, 47, 49, 50, 55, 61, 63], [13, 33, 44, 62]);
-  const s2Graded = gradeMcqAttempt(m3Questions, m3Key, s2McqAnswers, 0.25);
-
-  const s3McqAnswers = buildSampleMcqAnswers([2, 3, 5, 16, 20, 23, 24, 28, 35, 39, 41, 43, 47, 50, 55, 56, 61, 63, 67], [14, 29, 48, 52, 69]);
-  const s3Graded = gradeMcqAttempt(m3Questions, m3Key, s3McqAnswers, 0.25);
-
-  const attempts: Record<string, Attempt> = {
-    'bbs-mock-3-mcq_student-demo-1': {
-      attemptId: 'bbs-mock-3-mcq_student-demo-1',
-      uid: 'student-demo-1',
-      studentName: 'Nusrat Jahan Mim',
-      studentEmail: 'nusrat.stat.du@gmail.com',
-      examId: 'bbs-mock-3-mcq',
-      examTitle: SEED_EXAMS[0].title,
-      format: 'mcq',
-      status: 'submitted',
-      startedAt: daysAgoIso(2),
-      submittedAt: daysAgoIso(2),
-      durationMin: 60,
-      negativeMark: 0.25,
-      totalMarks: 70,
-      answers: s1McqAnswers,
-      score: s1Graded.score,
-      maxScore: s1Graded.maxScore,
-      correctCount: s1Graded.correctCount,
-      wrongCount: s1Graded.wrongCount,
-      skippedCount: s1Graded.skippedCount,
-      subjectScores: s1Graded.subjectScores,
-      updatedAt: daysAgoIso(2),
-    },
-    'bbs-mock-3-mcq_student-demo-2': {
-      attemptId: 'bbs-mock-3-mcq_student-demo-2',
-      uid: 'student-demo-2',
-      studentName: 'Tanvir Ahmed',
-      studentEmail: 'tanvir.econ.ru@gmail.com',
-      examId: 'bbs-mock-3-mcq',
-      examTitle: SEED_EXAMS[0].title,
-      format: 'mcq',
-      status: 'submitted',
-      startedAt: daysAgoIso(1),
-      submittedAt: daysAgoIso(1),
-      durationMin: 60,
-      negativeMark: 0.25,
-      totalMarks: 70,
-      answers: s2McqAnswers,
-      score: s2Graded.score,
-      maxScore: s2Graded.maxScore,
-      correctCount: s2Graded.correctCount,
-      wrongCount: s2Graded.wrongCount,
-      skippedCount: s2Graded.skippedCount,
-      subjectScores: s2Graded.subjectScores,
-      updatedAt: daysAgoIso(1),
-    },
-    'bbs-mock-3-mcq_student-demo-3': {
-      attemptId: 'bbs-mock-3-mcq_student-demo-3',
-      uid: 'student-demo-3',
-      studentName: 'Farhana Akter',
-      studentEmail: 'farhana.math.ju@gmail.com',
-      examId: 'bbs-mock-3-mcq',
-      examTitle: SEED_EXAMS[0].title,
-      format: 'mcq',
-      status: 'submitted',
-      startedAt: daysAgoIso(6),
-      submittedAt: daysAgoIso(6),
-      durationMin: 60,
-      negativeMark: 0.25,
-      totalMarks: 70,
-      answers: s3McqAnswers,
-      score: s3Graded.score,
-      maxScore: s3Graded.maxScore,
-      correctCount: s3Graded.correctCount,
-      wrongCount: s3Graded.wrongCount,
-      skippedCount: s3Graded.skippedCount,
-      subjectScores: s3Graded.subjectScores,
-      updatedAt: daysAgoIso(6),
-    },
-    // Pending written script waiting for Admin Grading!
-    'bbs-mock-1-written_student-demo-1': {
-      attemptId: 'bbs-mock-1-written_student-demo-1',
-      uid: 'student-demo-1',
-      studentName: 'Nusrat Jahan Mim',
-      studentEmail: 'nusrat.stat.du@gmail.com',
-      examId: 'bbs-mock-1-written',
-      examTitle: SEED_EXAMS[1].title,
-      format: 'written',
-      status: 'submitted',
-      startedAt: daysAgoIso(1),
-      submittedAt: daysAgoIso(1),
-      durationMin: 90,
-      negativeMark: 0,
-      totalMarks: 80,
-      answers: {},
-      writtenResponses: {
-        'm1-q1': '(ক) নিঃ + আময়  (খ) গৈ + অক  (গ) ততঃ + অধিক  (ঘ) ষষ্ + থ',
-        'm1-q2': '(ক) হাট ও বাজার = দ্বন্দ্ব (খ) সিংহ চিহ্নিত আসন = মধ্যপদলোপী কর্মধারয় (গ) ভিক্ষার অভাব = অব্যয়ীভাব (ঘ) তিন ফলের সমাহার = দ্বিগু',
-        'm1-q15': 'অর্ধেক কাজ = ৪০×১৮ = ৭২০ শ্রম-দিন। বাকি সময় = ৩০-১৮ = ১২ দিন। মোট শ্রমিক = ৭২০/১২ = ৬০ জন। অতিরিক্ত = ৬০-৪০ = ২০ জন।',
-        'm1-q18': '(ক) (x+1/x)^2 - 2 = 16 - 2 = 14। (খ) (x+1/x)^3 - 3(x+1/x) = 64 - 12 = 52।',
-        'm1-q19': 'f(1) = 1 - 6 + 11 - 6 = 0 => (x-1)(x^2-5x+6) = (x-1)(x-2)(x-3)',
-        'm1-gk-1': '20. ২৭ ফেব্রুয়ারি ২০১৩ | 21. পরিকল্পনা মন্ত্রণালয়ের SID | 22. $3,020 | 23. ১.১৭ কোটি | 24. ১৮.৭%, বরিশাল',
-      },
-      writtenAttachments: [],
-      score: 0,
-      maxScore: 80,
-      subjectScores: {},
-      selfScores: { 'm1-q1': 2, 'm1-q2': 4, 'm1-q15': 4, 'm1-q18': 4, 'm1-q19': 4, 'm1-gk-1': 5 },
-      updatedAt: daysAgoIso(1),
-    },
-    // Already graded written attempt for Tanvir
-    'bbs-mock-1-written_student-demo-2': {
-      attemptId: 'bbs-mock-1-written_student-demo-2',
-      uid: 'student-demo-2',
-      studentName: 'Tanvir Ahmed',
-      studentEmail: 'tanvir.econ.ru@gmail.com',
-      examId: 'bbs-mock-1-written',
-      examTitle: SEED_EXAMS[1].title,
-      format: 'written',
-      status: 'graded',
-      startedAt: daysAgoIso(3),
-      submittedAt: daysAgoIso(3),
-      durationMin: 90,
-      negativeMark: 0,
-      totalMarks: 80,
-      answers: {},
-      writtenResponses: {
-        'm1-q1': '(ক) নিঃ + আময় (খ) গৈ + অক (গ) ততঃ + অধিক (ঘ) ষষ্ + থ',
-        'm1-q15': 'অতিরিক্ত শ্রমিক = ২০ জন।',
-      },
-      score: 66.5,
-      maxScore: 80,
-      subjectScores: {
-        Bangla: { subject: 'Bangla', correct: 0, wrong: 0, skipped: 0, total: 6, rawScore: 17, netScore: 17, maxMarks: 20, accuracyPct: 85 },
-        English: { subject: 'English', correct: 0, wrong: 0, skipped: 0, total: 8, rawScore: 15.5, netScore: 15.5, maxMarks: 20, accuracyPct: 78 },
-        Mathematics: { subject: 'Mathematics', correct: 0, wrong: 0, skipped: 0, total: 5, rawScore: 19, netScore: 19, maxMarks: 20, accuracyPct: 95 },
-        'GK & BBS': { subject: 'GK & BBS', correct: 0, wrong: 0, skipped: 0, total: 4, rawScore: 15, netScore: 15, maxMarks: 20, accuracyPct: 75 },
-      },
-      adminSectionScores: { Bangla: 17, English: 15.5, Mathematics: 19, 'GK & BBS': 15 },
-      adminFeedback: 'Strong quantitative clarity (19/20). Tighten English preposition accuracy & BBS 2026 Nobel recall to push above 70/80.',
-      gradedBy: 'mehedi.oarcreative@gmail.com',
-      gradedAt: daysAgoIso(2),
-      updatedAt: daysAgoIso(2),
-    },
-  };
-
-  let s1Progress: UserProgress = {
-    uid: 'student-demo-1',
-    completedTaskIds: ['task-d1-math', 'task-d1-bangla', 'task-d1-english', 'task-d1-gk', 'task-d2-math', 'task-d2-bangla'],
-    mistakeQuestionIds: [],
-    mistakes: {},
-    completedDiagnosticTaskIds: ['diag-chk-1', 'diag-chk-2'],
-    streakDays: 4,
-    lastStudyDate: new Date().toISOString().slice(0, 10),
-    updatedAt: new Date().toISOString(),
-  };
-  s1Progress = appendWrongQuestionsToVault(
-    s1Progress,
-    'bbs-mock-3-mcq',
-    SEED_EXAMS[0].title,
-    m3Questions,
-    m3Key,
-    s1Graded.wrongQuestionIds,
-    daysAgoIso(2),
-  );
-
-  return {
-    users,
-    batches: Object.fromEntries(DEFAULT_BATCHES.map((b) => [b.batchId, b])),
-    exams: Object.fromEntries(SEED_EXAMS.map((e) => [e.examId, e])),
-    papers: { ...SEED_EXAM_PAPERS },
-    answerKeys: { ...SEED_EXAM_ANSWER_KEYS },
-    attempts,
-    studyPlans: { [BBS_25_DAY_STUDY_PLAN.planId]: BBS_25_DAY_STUDY_PLAN },
-    progress: {
-      'student-demo-1': s1Progress,
-      'student-demo-2': {
-        uid: 'student-demo-2',
-        completedTaskIds: ['task-d1-math', 'task-d1-bangla', 'task-d1-english'],
-        mistakeQuestionIds: [],
-        mistakes: {},
-        completedDiagnosticTaskIds: ['diag-chk-1'],
-        streakDays: 3,
-        lastStudyDate: daysAgoIso(1).slice(0, 10),
-        updatedAt: daysAgoIso(1),
-      },
-    },
-    diagnostics: Object.fromEntries(INITIAL_DIAGNOSTIC_GUIDES.map((d) => [d.diagId, d])),
-  };
-}
-
-function readLocalDb(): LocalDatabase {
-  try {
-    const raw = localStorage.getItem(LOCAL_STORE_KEY);
-    if (!raw) {
-      const initial = createInitialLocalDb();
-      localStorage.setItem(LOCAL_STORE_KEY, JSON.stringify(initial));
-      return initial;
-    }
-    return JSON.parse(raw) as LocalDatabase;
-  } catch {
-    const fallback = createInitialLocalDb();
-    try {
-      localStorage.setItem(LOCAL_STORE_KEY, JSON.stringify(fallback));
-    } catch {
-      // ignore storage quota errors
-    }
-    return fallback;
+/** Recursively removes `undefined` keys so Firestore setDoc/updateDoc never rejects optional fields */
+function stripUndefined<T>(value: T): T {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value;
   }
-}
-
-function writeLocalDb(data: LocalDatabase): void {
-  try {
-    localStorage.setItem(LOCAL_STORE_KEY, JSON.stringify(data));
-  } catch (err) {
-    console.warn('Local storage write failed:', err);
+  // Preserve Firestore FieldValue sentinels (e.g. serverTimestamp()) and Timestamps
+  if (value instanceof Timestamp || (typeof (value as Record<string, unknown>)._methodName === 'string')) {
+    return value;
   }
-}
-
-export function resetLocalDemoDb(): void {
-  const initial = createInitialLocalDb();
-  writeLocalDb(initial);
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefined(item)) as unknown as T;
+  }
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (v !== undefined) {
+      clean[k] = stripUndefined(v);
+    }
+  }
+  return clean as T;
 }
 
 // ============================================================================
-// AUTO-SAVE DRAFT HELPERS (Survives browser refresh & sudden internet drops!)
+// OFFLINE-RESILIENT ACTIVE EXAM AUTO-SAVE (Protects in-progress exams on drop)
 // ============================================================================
 
 export interface ExamDraftCache {
@@ -372,7 +94,7 @@ export function saveExamDraftLocal(draft: ExamDraftCache): void {
   try {
     localStorage.setItem(`${DRAFT_PREFIX}${draft.examId}_${draft.uid}`, JSON.stringify(draft));
   } catch {
-    // ignore quota error
+    // ignore storage quota error
   }
 }
 
@@ -394,23 +116,10 @@ export function clearExamDraftLocal(examId: string, uid: string): void {
 }
 
 // ============================================================================
-// UNIFIED PORTAL DATA SERVICE (Cloud Firestore + Seamless Local Fallback)
+// LIVE CLOUD FIRESTORE SNAPSHOT & READS
 // ============================================================================
 
-export async function checkFirestoreAvailability(): Promise<{ ok: boolean; error?: string }> {
-  try {
-    await getDocs(query(collection(db, 'batches')));
-    return { ok: true };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return { ok: false, error: msg };
-  }
-}
-
-export async function fetchPortalSnapshot(
-  mode: StorageBackendMode,
-  user: UserProfile,
-): Promise<{
+export async function fetchPortalSnapshot(user: UserProfile): Promise<{
   batches: Batch[];
   exams: Exam[];
   studyPlans: StudyPlan[];
@@ -431,51 +140,53 @@ export async function fetchPortalSnapshot(
     updatedAt: new Date().toISOString(),
   };
 
-  if (mode === 'local') {
-    const store = readLocalDb();
-    if (!store.users[user.uid]) {
-      store.users[user.uid] = user;
-      writeLocalDb(store);
-    }
-    const batches = Object.values(store.batches);
-    const exams = Object.values(store.exams).filter((e) => user.role === 'admin' || e.status === 'published');
-    const studyPlans = Object.values(store.studyPlans);
-    const attempts = Object.values(store.attempts).filter((a) => user.role === 'admin' || a.uid === user.uid);
-    const allUsers = user.role === 'admin' ? Object.values(store.users) : [store.users[user.uid] || user];
-    const myProgress = store.progress[user.uid] || defaultMyProgress;
-    const allProgress = user.role === 'admin' ? store.progress : { [user.uid]: myProgress };
-    const diagnostics = Object.values(store.diagnostics).filter(
-      (d) =>
-        user.role === 'admin' ||
-        (d.status === 'published' &&
-          (d.targetUid === user.uid ||
-            (d.targetUid === null && (!d.batchId || user.batchIds.includes(d.batchId))))),
-    );
-    return { batches, exams, studyPlans, attempts, allUsers, allProgress, myProgress, diagnostics };
-  }
+  const isAdmin = user.role === 'admin';
 
-  // Cloud Firestore mode
-  const [batchSnap, examSnap, planSnap, progressSnap, diagSnap] = await Promise.all([
+  // Fetch collections with queries strictly aligned to firestore.rules
+  const [batchSnap, examSnap, planSnap, progressSnap, attemptsSnap] = await Promise.all([
     getDocs(collection(db, 'batches')),
-    user.role === 'admin'
+    isAdmin
       ? getDocs(collection(db, 'exams'))
       : getDocs(query(collection(db, 'exams'), where('status', '==', 'published'))),
     getDocs(collection(db, 'study_plans')),
     getDoc(doc(db, 'user_progress', user.uid)),
-    user.role === 'admin'
-      ? getDocs(collection(db, 'diagnostics'))
-      : getDocs(query(collection(db, 'diagnostics'), where('status', '==', 'published'))),
+    isAdmin
+      ? getDocs(collection(db, 'attempts'))
+      : getDocs(query(collection(db, 'attempts'), where('uid', '==', user.uid))),
   ]);
 
-  const attemptsSnap =
-    user.role === 'admin'
-      ? await getDocs(collection(db, 'attempts'))
-      : await getDocs(query(collection(db, 'attempts'), where('uid', '==', user.uid)));
+  // Diagnostics: rules require students to query only published docs targeted to them OR targetUid == null
+  let diagDocs: Array<{ id: string; data: () => Record<string, unknown> }> = [];
+  if (isAdmin) {
+    const snap = await getDocs(collection(db, 'diagnostics'));
+    diagDocs = snap.docs;
+  } else {
+    const [personalSnap, batchWideSnap] = await Promise.all([
+      getDocs(
+        query(
+          collection(db, 'diagnostics'),
+          where('status', '==', 'published'),
+          where('targetUid', '==', user.uid),
+        ),
+      ),
+      getDocs(
+        query(
+          collection(db, 'diagnostics'),
+          where('status', '==', 'published'),
+          where('targetUid', '==', null),
+        ),
+      ),
+    ]);
+    const mergedMap = new Map<string, { id: string; data: () => Record<string, unknown> }>();
+    personalSnap.docs.forEach((d) => mergedMap.set(d.id, d));
+    batchWideSnap.docs.forEach((d) => mergedMap.set(d.id, d));
+    diagDocs = Array.from(mergedMap.values());
+  }
 
   let allUsers: UserProfile[] = [user];
-  let allProgress: Record<string, UserProgress> = {};
+  const allProgress: Record<string, UserProgress> = {};
 
-  if (user.role === 'admin') {
+  if (isAdmin) {
     const [usersSnap, allProgSnap] = await Promise.all([
       getDocs(collection(db, 'users')),
       getDocs(collection(db, 'user_progress')),
@@ -488,7 +199,7 @@ export async function fetchPortalSnapshot(
         email: String(data.email || ''),
         photoURL: data.photoURL ? String(data.photoURL) : undefined,
         role: data.role === 'admin' ? 'admin' : 'student',
-        batchIds: Array.isArray(data.batchIds) ? data.batchIds : ['bbs-sa-jsa-2027'],
+        batchIds: Array.isArray(data.batchIds) ? data.batchIds : [],
         targetExamDate: data.targetExamDate ? String(data.targetExamDate) : undefined,
         createdAt: toIso(data.createdAt),
         lastActiveAt: toIso(data.lastActiveAt),
@@ -611,7 +322,7 @@ export async function fetchPortalSnapshot(
     };
   });
 
-  const diagnostics: DiagnosticGuide[] = diagSnap.docs
+  const diagnostics: DiagnosticGuide[] = diagDocs
     .map((d) => {
       const data = d.data();
       return {
@@ -632,7 +343,7 @@ export async function fetchPortalSnapshot(
     })
     .filter(
       (d) =>
-        user.role === 'admin' ||
+        isAdmin ||
         d.targetUid === user.uid ||
         (d.targetUid === null && (!d.batchId || user.batchIds.includes(d.batchId))),
     );
@@ -641,19 +352,9 @@ export async function fetchPortalSnapshot(
 }
 
 /** Public question paper fetch — NEVER contains correctIndex or modelAnswer */
-export async function fetchPublicExamPaper(
-  mode: StorageBackendMode,
-  examId: string,
-): Promise<ExamPaperPublic | null> {
-  if (mode === 'local') {
-    const store = readLocalDb();
-    return store.papers[examId] || SEED_EXAM_PAPERS[examId] || null;
-  }
-
+export async function fetchPublicExamPaper(examId: string): Promise<ExamPaperPublic | null> {
   const snap = await getDoc(doc(db, 'exams', examId, 'paper', 'questions'));
-  if (!snap.exists()) {
-    return SEED_EXAM_PAPERS[examId] || null;
-  }
+  if (!snap.exists()) return null;
   const data = snap.data();
   return {
     examId,
@@ -664,20 +365,10 @@ export async function fetchPublicExamPaper(
   };
 }
 
-/** Secret answer key / written rubric fetch — ONLY permitted after submission or by Admin! */
-export async function fetchExamAnswerKey(
-  mode: StorageBackendMode,
-  examId: string,
-): Promise<ExamAnswerKeyDoc | null> {
-  if (mode === 'local') {
-    const store = readLocalDb();
-    return store.answerKeys[examId] || SEED_EXAM_ANSWER_KEYS[examId] || null;
-  }
-
+/** Secret answer key / written rubric fetch — strictly gated in firestore.rules until submitted/graded or Admin */
+export async function fetchExamAnswerKey(examId: string): Promise<ExamAnswerKeyDoc | null> {
   const snap = await getDoc(doc(db, 'exams', examId, 'paper', 'answerKey'));
-  if (!snap.exists()) {
-    return SEED_EXAM_ANSWER_KEYS[examId] || null;
-  }
+  if (!snap.exists()) return null;
   const data = snap.data();
   return {
     examId,
@@ -689,48 +380,12 @@ export async function fetchExamAnswerKey(
 }
 
 /** Server-recorded `startedAt` creation (idempotent: resumes existing in-progress attempt) */
-export async function startOrResumeAttempt(
-  mode: StorageBackendMode,
-  exam: Exam,
-  user: UserProfile,
-): Promise<Attempt> {
+export async function startOrResumeAttempt(exam: Exam, user: UserProfile): Promise<Attempt> {
   const attemptId = `${exam.examId}_${user.uid}`;
   const nowIso = new Date().toISOString();
-
-  if (mode === 'local') {
-    const store = readLocalDb();
-    const existing = store.attempts[attemptId];
-    if (existing) return existing;
-
-    const fresh: Attempt = {
-      attemptId,
-      uid: user.uid,
-      studentName: user.name,
-      studentEmail: user.email,
-      examId: exam.examId,
-      examTitle: exam.title,
-      format: exam.format,
-      status: 'in_progress',
-      startedAt: nowIso,
-      durationMin: exam.durationMin,
-      negativeMark: exam.negativeMark,
-      totalMarks: exam.totalMarks,
-      answers: {},
-      markedForReview: [],
-      writtenResponses: {},
-      writtenAttachments: [],
-      score: 0,
-      maxScore: exam.totalMarks,
-      subjectScores: {},
-      updatedAt: nowIso,
-    };
-    store.attempts[attemptId] = fresh;
-    writeLocalDb(store);
-    return fresh;
-  }
-
   const refDoc = doc(db, 'attempts', attemptId);
   const existingSnap = await getDoc(refDoc);
+
   if (existingSnap.exists()) {
     const data = existingSnap.data();
     return {
@@ -767,11 +422,10 @@ export async function startOrResumeAttempt(
     };
   }
 
-  // Write server-recorded `startedAt: serverTimestamp()`
   await setDoc(refDoc, {
     attemptId,
     uid: user.uid,
-    studentName: user.name,
+    studentName: user.name || 'Student',
     studentEmail: user.email,
     examId: exam.examId,
     examTitle: exam.title,
@@ -791,13 +445,12 @@ export async function startOrResumeAttempt(
     updatedAt: serverTimestamp(),
   });
 
-  // Read back authoritative serverTimestamp
   const createdSnap = await getDoc(refDoc);
   const createdData = createdSnap.data();
   return {
     attemptId,
     uid: user.uid,
-    studentName: user.name,
+    studentName: user.name || 'Student',
     studentEmail: user.email,
     examId: exam.examId,
     examTitle: exam.title,
@@ -818,40 +471,24 @@ export async function startOrResumeAttempt(
   };
 }
 
-/** Periodic background sync of in-progress exam answers */
+/** Periodic cloud sync of in-progress exam answers (matches Case A of firestore.rules) */
 export async function syncAttemptDraft(
-  mode: StorageBackendMode,
   attemptId: string,
   patch: Partial<Pick<Attempt, 'answers' | 'markedForReview' | 'writtenResponses' | 'writtenAttachments'>>,
 ): Promise<void> {
-  const nowIso = new Date().toISOString();
-  if (mode === 'local') {
-    const store = readLocalDb();
-    if (store.attempts[attemptId] && store.attempts[attemptId].status === 'in_progress') {
-      store.attempts[attemptId] = {
-        ...store.attempts[attemptId],
-        ...patch,
-        updatedAt: nowIso,
-      };
-      writeLocalDb(store);
-    }
-    return;
-  }
-
   await updateDoc(doc(db, 'attempts', attemptId), {
-    ...patch,
+    ...stripUndefined(patch),
     updatedAt: serverTimestamp(),
   });
 }
 
 /**
  * Finalizes an MCQ attempt:
- * 1. Marks attempt as `submitted` with server `submittedAt` (unlocking answerKey in Firestore rules)
- * 2. Grades via backend `/api/grade-attempt` (never grading with client-side key before submit!)
- * 3. Saves score + subject breakdown & appends wrong questionIds to the student's Mistake Vault
+ * 1. Transitions `in_progress -> submitted` with server `submittedAt` (Case B — unlocks `paper/answerKey`)
+ * 2. Grades via `/api/grade-attempt` when available, or directly against the newly rules-unlocked Firestore answerKey
+ * 3. Persists computed score breakdown (Case C — strictly locked to allowed fields) & updates Mistake Vault
  */
 export async function submitAndGradeMcqAttempt(
-  mode: StorageBackendMode,
   attempt: Attempt,
   paper: ExamPaperPublic,
   answers: Record<string, number>,
@@ -865,26 +502,19 @@ export async function submitAndGradeMcqAttempt(
   const nowIso = new Date().toISOString();
   const questions = paper.mcqQuestions || [];
 
-  // Step 1: Lock attempt as submitted FIRST (so Firestore rules unlock answerKey)
-  if (mode === 'cloud') {
-    await updateDoc(doc(db, 'attempts', attempt.attemptId), {
-      answers,
-      markedForReview,
-      status: 'submitted',
-      submittedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  }
+  // Step 1: Lock attempt as submitted FIRST so Firestore security rules unlock `paper/answerKey`
+  await updateDoc(doc(db, 'attempts', attempt.attemptId), {
+    answers,
+    markedForReview,
+    status: 'submitted',
+    submittedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
 
-  // Step 2: Fetch unlocked answerKey (or grade directly via backend API for seeded exams)
-  let answerKeyDoc: ExamAnswerKeyDoc | null = null;
-  try {
-    answerKeyDoc = await fetchExamAnswerKey(mode, attempt.examId);
-  } catch {
-    answerKeyDoc = null;
-  }
+  // Step 2: Fetch unlocked answerKey from Firestore
+  let answerKeyDoc = await fetchExamAnswerKey(attempt.examId);
 
-  // Call backend `/api/grade-attempt` endpoint for authoritative grading
+  // Attempt server grading endpoint (available on Vercel / Express server)
   let graded = null;
   try {
     const resp = await fetch('/api/grade-attempt', {
@@ -899,21 +529,24 @@ export async function submitAndGradeMcqAttempt(
       }),
     });
     if (resp.ok) {
-      const data = await resp.json();
-      if (data.ok) {
-        graded = data;
-        if (!answerKeyDoc && data.answerKey) {
-          answerKeyDoc = {
-            examId: attempt.examId,
-            format: 'mcq',
-            mcqAnswers: data.answerKey,
-            updatedAt: nowIso,
-          };
+      const contentType = resp.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const data = await resp.json();
+        if (data.ok) {
+          graded = data;
+          if (!answerKeyDoc && data.answerKey) {
+            answerKeyDoc = {
+              examId: attempt.examId,
+              format: 'mcq',
+              mcqAnswers: data.answerKey,
+              updatedAt: nowIso,
+            };
+          }
         }
       }
     }
   } catch {
-    // Offline fallback after submission
+    // Static Firebase Hosting falls through cleanly to unlocked Firestore answerKey grading below
   }
 
   if (!graded && answerKeyDoc?.mcqAnswers) {
@@ -921,7 +554,6 @@ export async function submitAndGradeMcqAttempt(
   }
 
   const finalScore = graded?.score ?? 0;
-  const finalMax = graded?.maxScore ?? attempt.totalMarks;
   const finalSubjectScores = graded?.subjectScores ?? {};
   const wrongIds: string[] = graded?.wrongQuestionIds ?? [];
 
@@ -932,7 +564,7 @@ export async function submitAndGradeMcqAttempt(
     status: 'submitted',
     submittedAt: nowIso,
     score: finalScore,
-    maxScore: finalMax,
+    maxScore: attempt.maxScore,
     correctCount: graded?.correctCount ?? 0,
     wrongCount: graded?.wrongCount ?? 0,
     skippedCount: graded?.skippedCount ?? 0,
@@ -940,24 +572,17 @@ export async function submitAndGradeMcqAttempt(
     updatedAt: nowIso,
   };
 
-  // Persist graded metrics
-  if (mode === 'local') {
-    const store = readLocalDb();
-    store.attempts[attempt.attemptId] = finalizedAttempt;
-    writeLocalDb(store);
-  } else {
-    await updateDoc(doc(db, 'attempts', attempt.attemptId), {
-      score: finalizedAttempt.score,
-      maxScore: finalizedAttempt.maxScore,
-      correctCount: finalizedAttempt.correctCount,
-      wrongCount: finalizedAttempt.wrongCount,
-      skippedCount: finalizedAttempt.skippedCount,
-      subjectScores: finalizedAttempt.subjectScores,
-      updatedAt: serverTimestamp(),
-    });
-  }
+  // Step 3: Persist score fields ONLY (matches Case C in firestore.rules!)
+  await updateDoc(doc(db, 'attempts', attempt.attemptId), {
+    score: finalizedAttempt.score,
+    correctCount: finalizedAttempt.correctCount,
+    wrongCount: finalizedAttempt.wrongCount,
+    skippedCount: finalizedAttempt.skippedCount,
+    subjectScores: stripUndefined(finalizedAttempt.subjectScores),
+    updatedAt: serverTimestamp(),
+  });
 
-  // Step 3: Automatically append wrong MCQs to the student's Mistake Vault
+  // Step 4: Automatically append wrong MCQs to the student's Mistake Vault
   const updatedProgress = appendWrongQuestionsToVault(
     currentProgress,
     attempt.examId,
@@ -967,7 +592,7 @@ export async function submitAndGradeMcqAttempt(
     wrongIds,
     nowIso,
   );
-  await saveUserProgress(mode, updatedProgress);
+  await saveUserProgress(updatedProgress);
 
   clearExamDraftLocal(attempt.examId, attempt.uid);
 
@@ -980,70 +605,51 @@ export async function submitAndGradeMcqAttempt(
 
 /** Submits a Written exam script (typed answers + uploaded photo/PDF scripts) */
 export async function submitWrittenAttempt(
-  mode: StorageBackendMode,
   attempt: Attempt,
   writtenResponses: Record<string, string>,
   writtenAttachments: WrittenAttachment[],
 ): Promise<{ attempt: Attempt; rubricKey: ExamAnswerKeyDoc | null }> {
   const nowIso = new Date().toISOString();
-  const updated: Attempt = {
-    ...attempt,
-    writtenResponses,
-    writtenAttachments,
-    status: 'submitted',
-    submittedAt: nowIso,
-    updatedAt: nowIso,
-  };
 
-  if (mode === 'local') {
-    const store = readLocalDb();
-    store.attempts[attempt.attemptId] = updated;
-    writeLocalDb(store);
-  } else {
-    await updateDoc(doc(db, 'attempts', attempt.attemptId), {
+  await updateDoc(doc(db, 'attempts', attempt.attemptId), {
+    writtenResponses: stripUndefined(writtenResponses),
+    writtenAttachments: stripUndefined(writtenAttachments),
+    status: 'submitted',
+    submittedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  clearExamDraftLocal(attempt.examId, attempt.uid);
+  const rubricKey = await fetchExamAnswerKey(attempt.examId);
+
+  return {
+    attempt: {
+      ...attempt,
       writtenResponses,
       writtenAttachments,
       status: 'submitted',
-      submittedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-  }
-
-  clearExamDraftLocal(attempt.examId, attempt.uid);
-  const rubricKey = await fetchExamAnswerKey(mode, attempt.examId);
-  return { attempt: updated, rubricKey };
+      submittedAt: nowIso,
+      updatedAt: nowIso,
+    },
+    rubricKey,
+  };
 }
 
-/** Student self-grading against official rubric after written submission */
+/** Student self-grading against official rubric after written submission (Case C) */
 export async function saveWrittenSelfScores(
-  mode: StorageBackendMode,
   attempt: Attempt,
   selfScores: Record<string, number>,
 ): Promise<Attempt> {
   const nowIso = new Date().toISOString();
-  const updated: Attempt = {
-    ...attempt,
-    selfScores,
-    updatedAt: nowIso,
-  };
-
-  if (mode === 'local') {
-    const store = readLocalDb();
-    store.attempts[attempt.attemptId] = updated;
-    writeLocalDb(store);
-    return updated;
-  }
-
   await updateDoc(doc(db, 'attempts', attempt.attemptId), {
     selfScores,
     updatedAt: serverTimestamp(),
   });
-  return updated;
+  return { ...attempt, selfScores, updatedAt: nowIso };
 }
 
 /** Admin examiner grading of a submitted written script */
 export async function gradeWrittenAttemptByAdmin(
-  mode: StorageBackendMode,
   attempt: Attempt,
   adminSectionScores: Partial<Record<ExamSubject, number>>,
   adminFeedback: string,
@@ -1072,25 +678,6 @@ export async function gradeWrittenAttemptByAdmin(
     };
   });
 
-  const gradedAttempt: Attempt = {
-    ...attempt,
-    status: 'graded',
-    score: totalScore,
-    subjectScores,
-    adminSectionScores,
-    adminFeedback,
-    gradedBy: adminEmail,
-    gradedAt: nowIso,
-    updatedAt: nowIso,
-  };
-
-  if (mode === 'local') {
-    const store = readLocalDb();
-    store.attempts[attempt.attemptId] = gradedAttempt;
-    writeLocalDb(store);
-    return gradedAttempt;
-  }
-
   await updateDoc(doc(db, 'attempts', attempt.attemptId), {
     status: 'graded',
     score: totalScore,
@@ -1101,12 +688,66 @@ export async function gradeWrittenAttemptByAdmin(
     gradedAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
-  return gradedAttempt;
+
+  return {
+    ...attempt,
+    status: 'graded',
+    score: totalScore,
+    subjectScores,
+    adminSectionScores,
+    adminFeedback,
+    gradedBy: adminEmail,
+    gradedAt: nowIso,
+    updatedAt: nowIso,
+  };
 }
 
-/** Uploads a student written answer script photo/PDF to Firebase Storage with local DataURL fallback */
+/** Compresses large phone camera photos smoothly on-device before Firebase Storage upload */
+async function compressImageFile(file: File, maxWidth = 1400, quality = 0.78): Promise<{ blob: Blob; dataUrl: string }> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      try {
+        URL.revokeObjectURL(objectUrl);
+        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas unavailable'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        canvas.toBlob(
+          (blob) => {
+            if (!blob) {
+              reject(new Error('Image compression failed'));
+              return;
+            }
+            resolve({ blob, dataUrl });
+          },
+          'image/jpeg',
+          quality,
+        );
+      } catch (e) {
+        reject(e);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Could not decode image file'));
+    };
+    img.src = objectUrl;
+  });
+}
+
+/** Uploads a student written answer script photo/PDF to Firebase Storage (with inline fallback if Storage bucket not enabled yet) */
 export async function uploadWrittenScriptFile(
-  mode: StorageBackendMode,
   examId: string,
   uid: string,
   file: File,
@@ -1114,60 +755,65 @@ export async function uploadWrittenScriptFile(
   const nowIso = new Date().toISOString();
   const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-  const toDataUrl = (f: File) =>
-    new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result));
-      reader.onerror = () => reject(new Error('Failed to read file'));
-      reader.readAsDataURL(f);
-    });
+  let uploadPayload: Blob = file;
+  let finalType = file.type;
+  let compressedDataUrl: string | null = null;
 
-  if (mode === 'cloud') {
+  if (file.type.startsWith('image/')) {
     try {
-      const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const storageRef = ref(storage, `written_scripts/${examId}/${uid}/${Date.now()}_${safeName}`);
-      await uploadBytes(storageRef, file);
-      const url = await getDownloadURL(storageRef);
-      return { id, name: file.name, type: file.type, url, sizeBytes: file.size, uploadedAt: nowIso };
-    } catch (err) {
-      console.warn('Storage upload unavailable, falling back to compressed inline preview:', err);
+      const compressed = await compressImageFile(file);
+      uploadPayload = compressed.blob;
+      finalType = 'image/jpeg';
+      compressedDataUrl = compressed.dataUrl;
+    } catch {
+      // Keep original file if browser cannot compress
     }
   }
 
-  if (file.size > 1_500_000) {
-    throw new Error('File exceeds 1.5 MB inline limit. Please compress the image/PDF or enable Firebase Storage.');
+  try {
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const storageRef = ref(storage, `written_scripts/${examId}/${uid}/${Date.now()}_${safeName}`);
+    await uploadBytes(storageRef, uploadPayload);
+    const url = await getDownloadURL(storageRef);
+    return { id, name: file.name, type: finalType, url, sizeBytes: uploadPayload.size, uploadedAt: nowIso };
+  } catch (err) {
+    console.warn('Firebase Storage unavailable; using compressed inline attachment:', err);
   }
-  const dataUrl = await toDataUrl(file);
-  return { id, name: file.name, type: file.type, url: dataUrl, sizeBytes: file.size, uploadedAt: nowIso };
+
+  if (uploadPayload.size > 400_000) {
+    throw new Error(
+      'Image/PDF is too large without Firebase Storage enabled. Enable Storage in Firebase Console or attach a smaller photo.',
+    );
+  }
+
+  const dataUrl =
+    compressedDataUrl ||
+    (await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error('Failed to read file'));
+      reader.readAsDataURL(uploadPayload);
+    }));
+
+  return { id, name: file.name, type: finalType, url: dataUrl, sizeBytes: uploadPayload.size, uploadedAt: nowIso };
 }
 
 /** Persists UserProgress (Study Roadmap tasks, Streak, Mistake Vault, Diagnostic Checklist) */
-export async function saveUserProgress(mode: StorageBackendMode, progress: UserProgress): Promise<void> {
-  const nowIso = new Date().toISOString();
-  const normalized: UserProgress = { ...progress, updatedAt: nowIso };
-
-  if (mode === 'local') {
-    const store = readLocalDb();
-    store.progress[progress.uid] = normalized;
-    writeLocalDb(store);
-    return;
-  }
-
-  await setDoc(
-    doc(db, 'user_progress', progress.uid),
-    {
-      ...normalized,
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true },
-  );
+export async function saveUserProgress(progress: UserProgress): Promise<void> {
+  const payload = stripUndefined({
+    uid: progress.uid,
+    completedTaskIds: progress.completedTaskIds,
+    mistakeQuestionIds: progress.mistakeQuestionIds,
+    mistakes: progress.mistakes,
+    completedDiagnosticTaskIds: progress.completedDiagnosticTaskIds,
+    streakDays: Math.max(0, Math.floor(progress.streakDays)),
+    lastStudyDate: progress.lastStudyDate || '',
+    updatedAt: serverTimestamp(),
+  });
+  await setDoc(doc(db, 'user_progress', progress.uid), payload);
 }
 
-export async function toggleStudyTask(
-  mode: StorageBackendMode,
-  progress: UserProgress,
-  taskId: string,
-): Promise<UserProgress> {
+export async function toggleStudyTask(progress: UserProgress, taskId: string): Promise<UserProgress> {
   const exists = progress.completedTaskIds.includes(taskId);
   const completedTaskIds = exists
     ? progress.completedTaskIds.filter((id) => id !== taskId)
@@ -1184,15 +830,11 @@ export async function toggleStudyTask(
     lastStudyDate: streakUpdate.lastStudyDate,
     updatedAt: new Date().toISOString(),
   };
-  await saveUserProgress(mode, next);
+  await saveUserProgress(next);
   return next;
 }
 
-export async function toggleDiagnosticTask(
-  mode: StorageBackendMode,
-  progress: UserProgress,
-  itemId: string,
-): Promise<UserProgress> {
+export async function toggleDiagnosticTask(progress: UserProgress, itemId: string): Promise<UserProgress> {
   const exists = progress.completedDiagnosticTaskIds.includes(itemId);
   const next: UserProgress = {
     ...progress,
@@ -1201,69 +843,76 @@ export async function toggleDiagnosticTask(
       : [...progress.completedDiagnosticTaskIds, itemId],
     updatedAt: new Date().toISOString(),
   };
-  await saveUserProgress(mode, next);
+  await saveUserProgress(next);
   return next;
 }
 
 export async function submitMistakePracticeAnswer(
-  mode: StorageBackendMode,
   progress: UserProgress,
   questionId: string,
   isCorrect: boolean,
 ): Promise<{ nextProgress: UserProgress; clearedNow: boolean; consecutiveCorrect: number }> {
   const result = recordMistakePracticeOutcome(progress, questionId, isCorrect);
-  await saveUserProgress(mode, result.nextProgress);
+  await saveUserProgress(result.nextProgress);
   return result;
 }
 
 // ============================================================================
-// ADMIN CRUD OPERATIONS (Exams, Batches, Students, Attempts Reset, Diagnostics)
+// ADMIN CRUD OPERATIONS (Strict Firestore Rules Alignment)
 // ============================================================================
 
 export async function saveExamWithPaperAndKey(
-  mode: StorageBackendMode,
   exam: Exam,
   paper: ExamPaperPublic,
   answerKey: ExamAnswerKeyDoc,
 ): Promise<void> {
-  const nowIso = new Date().toISOString();
-  const nextExam: Exam = { ...exam, updatedAt: nowIso };
-  const nextPaper: ExamPaperPublic = { ...paper, updatedAt: nowIso };
-  const nextKey: ExamAnswerKeyDoc = { ...answerKey, updatedAt: nowIso };
+  const examRef = doc(db, 'exams', exam.examId);
+  const existing = await getDoc(examRef);
 
-  if (mode === 'local') {
-    const store = readLocalDb();
-    store.exams[exam.examId] = nextExam;
-    store.papers[exam.examId] = nextPaper;
-    store.answerKeys[exam.examId] = nextKey;
-    writeLocalDb(store);
-    return;
-  }
+  const examPayload = stripUndefined({
+    examId: exam.examId,
+    title: exam.title,
+    subtitle: exam.subtitle || null,
+    format: exam.format,
+    durationMin: exam.durationMin,
+    totalMarks: exam.totalMarks,
+    passMarks: exam.passMarks,
+    negativeMark: exam.negativeMark,
+    batchIds: exam.batchIds,
+    status: exam.status,
+    questionCount: exam.questionCount,
+    sectionBudgets: exam.sectionBudgets || null,
+    instructions: exam.instructions || null,
+    createdBy: existing.exists() ? existing.data().createdBy : exam.createdBy,
+    createdAt: existing.exists() ? existing.data().createdAt : serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
 
-  await setDoc(doc(db, 'exams', exam.examId), {
-    ...nextExam,
-    createdAt: exam.createdAt ? exam.createdAt : serverTimestamp(),
+  const paperPayload = stripUndefined({
+    examId: exam.examId,
+    format: paper.format,
+    ...(paper.mcqQuestions ? { mcqQuestions: paper.mcqQuestions } : {}),
+    ...(paper.writtenQuestions ? { writtenQuestions: paper.writtenQuestions } : {}),
     updatedAt: serverTimestamp(),
   });
-  await setDoc(doc(db, 'exams', exam.examId, 'paper', 'questions'), {
-    ...nextPaper,
+
+  const keyPayload = stripUndefined({
+    examId: exam.examId,
+    format: answerKey.format,
+    ...(answerKey.mcqAnswers ? { mcqAnswers: answerKey.mcqAnswers } : {}),
+    ...(answerKey.writtenRubrics ? { writtenRubrics: answerKey.writtenRubrics } : {}),
     updatedAt: serverTimestamp(),
   });
-  await setDoc(doc(db, 'exams', exam.examId, 'paper', 'answerKey'), {
-    ...nextKey,
-    updatedAt: serverTimestamp(),
-  });
+
+  // Atomic batch write ensures exam doc and split paper/answerKey commit together (satisfies existsAfter!)
+  const batch = writeBatch(db);
+  batch.set(examRef, examPayload);
+  batch.set(doc(db, 'exams', exam.examId, 'paper', 'questions'), paperPayload);
+  batch.set(doc(db, 'exams', exam.examId, 'paper', 'answerKey'), keyPayload);
+  await batch.commit();
 }
 
-export async function deleteExamByAdmin(mode: StorageBackendMode, examId: string): Promise<void> {
-  if (mode === 'local') {
-    const store = readLocalDb();
-    delete store.exams[examId];
-    delete store.papers[examId];
-    delete store.answerKeys[examId];
-    writeLocalDb(store);
-    return;
-  }
+export async function deleteExamByAdmin(examId: string): Promise<void> {
   await Promise.allSettled([
     deleteDoc(doc(db, 'exams', examId, 'paper', 'questions')),
     deleteDoc(doc(db, 'exams', examId, 'paper', 'answerKey')),
@@ -1271,110 +920,97 @@ export async function deleteExamByAdmin(mode: StorageBackendMode, examId: string
   ]);
 }
 
-export async function saveBatchByAdmin(mode: StorageBackendMode, batch: Batch): Promise<void> {
-  if (mode === 'local') {
-    const store = readLocalDb();
-    store.batches[batch.batchId] = batch;
-    writeLocalDb(store);
-    return;
-  }
-  await setDoc(doc(db, 'batches', batch.batchId), {
-    ...batch,
-    createdAt: serverTimestamp(),
-  });
+export async function saveBatchByAdmin(batchData: Batch): Promise<void> {
+  const refDoc = doc(db, 'batches', batchData.batchId);
+  const existing = await getDoc(refDoc);
+  await setDoc(
+    refDoc,
+    stripUndefined({
+      batchId: batchData.batchId,
+      name: batchData.name,
+      code: batchData.code,
+      examDate: batchData.examDate,
+      description: batchData.description,
+      totalMarks: batchData.totalMarks,
+      passMark: batchData.passMark,
+      safeMeritMark: batchData.safeMeritMark,
+      createdAt: existing.exists() ? existing.data().createdAt : serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  );
 }
 
-export async function updateStudentBatchesByAdmin(
-  mode: StorageBackendMode,
-  uid: string,
-  batchIds: string[],
-): Promise<void> {
-  if (mode === 'local') {
-    const store = readLocalDb();
-    if (store.users[uid]) {
-      store.users[uid] = { ...store.users[uid], batchIds };
-      writeLocalDb(store);
-    }
-    return;
-  }
+export async function updateStudentBatchesByAdmin(uid: string, batchIds: string[]): Promise<void> {
   await updateDoc(doc(db, 'users', uid), {
     batchIds,
     updatedAt: serverTimestamp(),
   });
 }
 
-export async function resetAttemptByAdmin(mode: StorageBackendMode, attemptId: string): Promise<void> {
-  if (mode === 'local') {
-    const store = readLocalDb();
-    delete store.attempts[attemptId];
-    writeLocalDb(store);
-    return;
-  }
+export async function resetAttemptByAdmin(attemptId: string): Promise<void> {
   await deleteDoc(doc(db, 'attempts', attemptId));
 }
 
-export async function saveDiagnosticGuideByAdmin(
-  mode: StorageBackendMode,
-  guide: DiagnosticGuide,
-): Promise<void> {
-  const nowIso = new Date().toISOString();
-  const next: DiagnosticGuide = { ...guide, updatedAt: nowIso };
-  if (mode === 'local') {
-    const store = readLocalDb();
-    store.diagnostics[guide.diagId] = next;
-    writeLocalDb(store);
-    return;
-  }
-  await setDoc(doc(db, 'diagnostics', guide.diagId), {
-    ...next,
-    createdAt: guide.createdAt || serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
+export async function saveDiagnosticGuideByAdmin(guide: DiagnosticGuide): Promise<void> {
+  const refDoc = doc(db, 'diagnostics', guide.diagId);
+  const existing = await getDoc(refDoc);
+  await setDoc(
+    refDoc,
+    stripUndefined({
+      diagId: guide.diagId,
+      targetUid: guide.targetUid,
+      batchId: guide.batchId,
+      targetLabel: guide.targetLabel,
+      title: guide.title,
+      summary: guide.summary,
+      format: guide.format,
+      htmlContent: guide.htmlContent,
+      checklistItems: guide.checklistItems,
+      status: guide.status,
+      createdBy: existing.exists() ? existing.data().createdBy : guide.createdBy,
+      createdAt: existing.exists() ? existing.data().createdAt : serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    }),
+  );
 }
 
-export async function deleteDiagnosticGuideByAdmin(mode: StorageBackendMode, diagId: string): Promise<void> {
-  if (mode === 'local') {
-    const store = readLocalDb();
-    delete store.diagnostics[diagId];
-    writeLocalDb(store);
-    return;
-  }
+export async function deleteDiagnosticGuideByAdmin(diagId: string): Promise<void> {
   await deleteDoc(doc(db, 'diagnostics', diagId));
 }
 
-/** 1-Click Seed of Official BBS 2026–2027 Pack (Batches, 25-Day Study Plan, 3 Full Mocks, Diagnostic Guide) */
-export async function seedOfficialBbsPack(mode: StorageBackendMode, adminUid: string): Promise<void> {
+/**
+ * 1-Click Production Curriculum Initializer for Admin:
+ * Writes ONLY authentic BBS 2026–2027 curriculum (Batches, 25-Day Plan, 3 Official Mocks, Strategic Guide).
+ * Creates ZERO fake/demo students and ZERO fake attempts.
+ */
+export async function seedOfficialBbsPack(adminUid: string): Promise<void> {
   for (const batch of DEFAULT_BATCHES) {
-    await saveBatchByAdmin(mode, batch);
+    await saveBatchByAdmin(batch);
   }
 
-  if (mode === 'local') {
-    const store = readLocalDb();
-    store.studyPlans[BBS_25_DAY_STUDY_PLAN.planId] = BBS_25_DAY_STUDY_PLAN;
-    writeLocalDb(store);
-  } else {
-    await setDoc(doc(db, 'study_plans', BBS_25_DAY_STUDY_PLAN.planId), {
+  await setDoc(
+    doc(db, 'study_plans', BBS_25_DAY_STUDY_PLAN.planId),
+    stripUndefined({
       ...BBS_25_DAY_STUDY_PLAN,
       updatedAt: serverTimestamp(),
-    });
-  }
+    }),
+  );
 
   for (const exam of SEED_EXAMS) {
     const paper = SEED_EXAM_PAPERS[exam.examId];
     const key = SEED_EXAM_ANSWER_KEYS[exam.examId];
     if (paper && key) {
-      await saveExamWithPaperAndKey(mode, { ...exam, createdBy: adminUid }, paper, key);
+      await saveExamWithPaperAndKey({ ...exam, createdBy: adminUid }, paper, key);
     }
   }
 
   for (const guide of INITIAL_DIAGNOSTIC_GUIDES) {
-    await saveDiagnosticGuideByAdmin(mode, { ...guide, createdBy: adminUid });
+    await saveDiagnosticGuideByAdmin({ ...guide, createdBy: adminUid });
   }
 }
 
-/** Computes "Most Missed Questions" across all MCQ attempts for Admin Cohort Analytics */
+/** Computes "Most Missed Questions" across real student MCQ attempts for Admin Cohort Analytics */
 export async function computeMostMissedQuestions(
-  mode: StorageBackendMode,
   attempts: Attempt[],
   exams: Exam[],
 ): Promise<MostMissedQuestionStat[]> {
@@ -1384,8 +1020,7 @@ export async function computeMostMissedQuestions(
   const statsMap = new Map<string, MostMissedQuestionStat>();
 
   for (const examId of examIds) {
-    const paper = await fetchPublicExamPaper(mode, examId);
-    const key = await fetchExamAnswerKey(mode, examId);
+    const [paper, key] = await Promise.all([fetchPublicExamPaper(examId), fetchExamAnswerKey(examId)]);
     const examTitle = exams.find((e) => e.examId === examId)?.title || examId;
     if (!paper?.mcqQuestions || !key?.mcqAnswers) continue;
 

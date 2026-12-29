@@ -18,7 +18,6 @@ import {
   fetchPortalSnapshot,
   gradeWrittenAttemptByAdmin,
   resetAttemptByAdmin,
-  resetLocalDemoDb,
   saveBatchByAdmin,
   saveDiagnosticGuideByAdmin,
   saveExamWithPaperAndKey,
@@ -39,6 +38,7 @@ interface PortalDataContextValue {
   myProgress: UserProgress;
   diagnostics: DiagnosticGuide[];
   loadingData: boolean;
+  dataError: string | null;
   refreshData: () => Promise<void>;
   onToggleStudyTask: (taskId: string) => Promise<void>;
   onToggleDiagnosticTask: (itemId: string) => Promise<void>;
@@ -52,7 +52,6 @@ interface PortalDataContextValue {
   onSaveDiagnostic: (guide: DiagnosticGuide) => Promise<void>;
   onDeleteDiagnostic: (diagId: string) => Promise<void>;
   onSeedBbsPack: () => Promise<void>;
-  onResetDemoWorkspace: () => Promise<void>;
 }
 
 const PortalDataContext = createContext<PortalDataContextValue | null>(null);
@@ -69,7 +68,7 @@ const EMPTY_PROGRESS: UserProgress = {
 };
 
 export const PortalDataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, backendMode } = useAuth();
+  const { user } = useAuth();
   const [batches, setBatches] = useState<Batch[]>([]);
   const [exams, setExams] = useState<Exam[]>([]);
   const [studyPlans, setStudyPlans] = useState<StudyPlan[]>([]);
@@ -79,12 +78,14 @@ export const PortalDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [myProgress, setMyProgress] = useState<UserProgress>(EMPTY_PROGRESS);
   const [diagnostics, setDiagnostics] = useState<DiagnosticGuide[]>([]);
   const [loadingData, setLoadingData] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
 
   const refreshData = useCallback(async () => {
     if (!user) return;
     setLoadingData(true);
+    setDataError(null);
     try {
-      const snap = await fetchPortalSnapshot(backendMode, user);
+      const snap = await fetchPortalSnapshot(user);
       setBatches(snap.batches);
       setExams(snap.exams);
       setStudyPlans(snap.studyPlans);
@@ -94,11 +95,13 @@ export const PortalDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setMyProgress(snap.myProgress);
       setDiagnostics(snap.diagnostics);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       console.error('Failed to load portal snapshot:', err);
+      setDataError(msg);
     } finally {
       setLoadingData(false);
     }
-  }, [user, backendMode]);
+  }, [user]);
 
   useEffect(() => {
     if (user) {
@@ -112,115 +115,111 @@ export const PortalDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setAllProgress({});
       setMyProgress(EMPTY_PROGRESS);
       setDiagnostics([]);
+      setDataError(null);
     }
-  }, [user, backendMode, refreshData]);
+  }, [user, refreshData]);
 
   const onToggleStudyTask = useCallback(
     async (taskId: string) => {
       if (!user) return;
-      const next = await toggleStudyTask(backendMode, myProgress, taskId);
+      const next = await toggleStudyTask(myProgress, taskId);
       setMyProgress(next);
       setAllProgress((prev) => ({ ...prev, [user.uid]: next }));
     },
-    [backendMode, myProgress, user],
+    [myProgress, user],
   );
 
   const onToggleDiagnosticTask = useCallback(
     async (itemId: string) => {
       if (!user) return;
-      const next = await toggleDiagnosticTask(backendMode, myProgress, itemId);
+      const next = await toggleDiagnosticTask(myProgress, itemId);
       setMyProgress(next);
       setAllProgress((prev) => ({ ...prev, [user.uid]: next }));
     },
-    [backendMode, myProgress, user],
+    [myProgress, user],
   );
 
   const onRecordMistakePractice = useCallback(
     async (questionId: string, isCorrect: boolean) => {
       if (!user) return { clearedNow: false, consecutiveCorrect: 0 };
-      const res = await submitMistakePracticeAnswer(backendMode, myProgress, questionId, isCorrect);
+      const res = await submitMistakePracticeAnswer(myProgress, questionId, isCorrect);
       setMyProgress(res.nextProgress);
       setAllProgress((prev) => ({ ...prev, [user.uid]: res.nextProgress }));
       return { clearedNow: res.clearedNow, consecutiveCorrect: res.consecutiveCorrect };
     },
-    [backendMode, myProgress, user],
+    [myProgress, user],
   );
 
   const onSaveExam = useCallback(
     async (exam: Exam, paper: ExamPaperPublic, key: ExamAnswerKeyDoc) => {
-      await saveExamWithPaperAndKey(backendMode, exam, paper, key);
+      await saveExamWithPaperAndKey(exam, paper, key);
       await refreshData();
     },
-    [backendMode, refreshData],
+    [refreshData],
   );
 
   const onDeleteExam = useCallback(
     async (examId: string) => {
-      await deleteExamByAdmin(backendMode, examId);
+      await deleteExamByAdmin(examId);
       await refreshData();
     },
-    [backendMode, refreshData],
+    [refreshData],
   );
 
   const onSaveBatch = useCallback(
     async (batch: Batch) => {
-      await saveBatchByAdmin(backendMode, batch);
+      await saveBatchByAdmin(batch);
       await refreshData();
     },
-    [backendMode, refreshData],
+    [refreshData],
   );
 
   const onUpdateStudentBatches = useCallback(
     async (uid: string, batchIds: string[]) => {
-      await updateStudentBatchesByAdmin(backendMode, uid, batchIds);
+      await updateStudentBatchesByAdmin(uid, batchIds);
       await refreshData();
     },
-    [backendMode, refreshData],
+    [refreshData],
   );
 
   const onResetAttempt = useCallback(
     async (attemptId: string) => {
-      await resetAttemptByAdmin(backendMode, attemptId);
+      await resetAttemptByAdmin(attemptId);
       await refreshData();
     },
-    [backendMode, refreshData],
+    [refreshData],
   );
 
   const onGradeWrittenAttempt = useCallback(
     async (attempt: Attempt, sectionScores: Partial<Record<ExamSubject, number>>, feedback: string) => {
       if (!user) return;
-      await gradeWrittenAttemptByAdmin(backendMode, attempt, sectionScores, feedback, user.email);
+      await gradeWrittenAttemptByAdmin(attempt, sectionScores, feedback, user.email);
       await refreshData();
     },
-    [backendMode, refreshData, user],
+    [refreshData, user],
   );
 
   const onSaveDiagnostic = useCallback(
     async (guide: DiagnosticGuide) => {
-      await saveDiagnosticGuideByAdmin(backendMode, guide);
+      await saveDiagnosticGuideByAdmin(guide);
       await refreshData();
     },
-    [backendMode, refreshData],
+    [refreshData],
   );
 
   const onDeleteDiagnostic = useCallback(
     async (diagId: string) => {
-      await deleteDiagnosticGuideByAdmin(backendMode, diagId);
+      await deleteDiagnosticGuideByAdmin(diagId);
       await refreshData();
     },
-    [backendMode, refreshData],
+    [refreshData],
   );
 
   const onSeedBbsPack = useCallback(async () => {
     if (!user) return;
-    await seedOfficialBbsPack(backendMode, user.uid);
+    await seedOfficialBbsPack(user.uid);
     await refreshData();
-  }, [backendMode, refreshData, user]);
-
-  const onResetDemoWorkspace = useCallback(async () => {
-    resetLocalDemoDb();
-    await refreshData();
-  }, [refreshData]);
+  }, [refreshData, user]);
 
   return (
     <PortalDataContext.Provider
@@ -234,6 +233,7 @@ export const PortalDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         myProgress,
         diagnostics,
         loadingData,
+        dataError,
         refreshData,
         onToggleStudyTask,
         onToggleDiagnosticTask,
@@ -247,7 +247,6 @@ export const PortalDataProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         onSaveDiagnostic,
         onDeleteDiagnostic,
         onSeedBbsPack,
-        onResetDemoWorkspace,
       }}
     >
       {children}

@@ -35,7 +35,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000`. You can sign in with Firebase Auth (after enabling Firestore & Google/Email Sign-In in the `job-preparations` Firebase Console) or click **Admin Console (`/admin`)** / **Student Portal (`/app`)** under **Instant Local Preview Mode** to test all modules immediately.
+Open `http://localhost:3000` (or the live Firebase Hosting site at `https://job-preparations.web.app`). Sign in with your verified administrator Google account (`mehedi.oarcreative@gmail.com`) to access `/admin`, click **Publish BBS 2026–27 Pack** to initialize the batches, 25-day plan, 3 official mocks, and diagnostic guide in Firestore, and invite students to register on `/app`.
 
 ## Scripts
 

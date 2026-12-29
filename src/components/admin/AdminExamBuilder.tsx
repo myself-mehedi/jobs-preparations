@@ -34,7 +34,7 @@ import {
 import { RichMathText } from '../common/RichMathText';
 
 export const AdminExamBuilder: React.FC = () => {
-  const { user, backendMode } = useAuth();
+  const { user } = useAuth();
   const { batches, exams, onSaveExam, onDeleteExam, onSeedBbsPack } = usePortalData();
 
   const [seeding, setSeeding] = useState(false);
@@ -98,8 +98,8 @@ export const AdminExamBuilder: React.FC = () => {
 
   const startEditExam = async (exam: Exam) => {
     const [paper, key] = await Promise.all([
-      fetchPublicExamPaper(backendMode, exam.examId),
-      fetchExamAnswerKey(backendMode, exam.examId),
+      fetchPublicExamPaper(exam.examId),
+      fetchExamAnswerKey(exam.examId),
     ]);
     setEditingExam({ ...exam });
     if (exam.format === 'mcq') {

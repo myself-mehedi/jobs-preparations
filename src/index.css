@@ -7,10 +7,13 @@
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 
+  html,
   body {
     font-family: var(--font-sans);
     background-color: #f8fafc;
     color: #0f172a;
+    overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
   }
 
   .font-bengali {
@@ -21,12 +24,36 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+
+  /* Prevent iOS Safari auto-zoom on form field focus (<16px) */
+  @media (max-width: 640px) {
+    input:not([type='checkbox']):not([type='radio']),
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
+  }
 }
 
-/* Crisp KaTeX rendering alongside Bangla typography */
+/* Safe-area spacing helpers for notched phones */
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Crisp KaTeX rendering alongside Bangla typography without breaking mobile width */
 .katex {
-  font-size: 1.05em !important;
+  font-size: 1.02em !important;
   line-height: 1.4;
+  max-width: 100%;
 }
 
 .katex-display {
@@ -34,25 +61,25 @@
   overflow-x: auto;
   overflow-y: hidden;
   padding: 0.25rem 0;
+  max-width: 100%;
 }
 
-/* Custom subtle scrollbars */
-::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
-  border-radius: 9999px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+/* Custom subtle scrollbars on desktop */
+@media (min-width: 768px) {
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #cbd5e1;
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #94a3b8;
+  }
 }
 
 @media print {

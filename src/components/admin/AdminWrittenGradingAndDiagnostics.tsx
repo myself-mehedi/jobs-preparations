@@ -25,7 +25,7 @@ import { classifyMeritZone } from '../../utils/examEngine';
 import { RichMathText } from '../common/RichMathText';
 
 export const AdminWrittenGradingAndDiagnostics: React.FC = () => {
-  const { user, backendMode } = useAuth();
+  const { user } = useAuth();
   const {
     attempts,
     batches,
@@ -91,8 +91,8 @@ export const AdminWrittenGradingAndDiagnostics: React.FC = () => {
 
     let cancelled = false;
     Promise.all([
-      fetchPublicExamPaper(backendMode, selectedAttempt.examId),
-      fetchExamAnswerKey(backendMode, selectedAttempt.examId),
+      fetchPublicExamPaper(selectedAttempt.examId),
+      fetchExamAnswerKey(selectedAttempt.examId),
     ]).then(([p, k]) => {
       if (!cancelled) {
         setPaper(p);
@@ -102,7 +102,7 @@ export const AdminWrittenGradingAndDiagnostics: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [selectedAttempt, backendMode]);
+  }, [selectedAttempt]);
 
   const totalSectionScore = Number(
     Object.values(sectionMarks)
@@ -227,11 +227,11 @@ export const AdminWrittenGradingAndDiagnostics: React.FC = () => {
 
       {/* TAB A: WRITTEN GRADING DESK */}
       {tab === 'grading' && (
-        <div className="grid lg:grid-cols-12 gap-6">
-          {/* Script Queue */}
-          <div className="lg:col-span-4 space-y-3">
+        <div className="grid lg:grid-cols-12 gap-4 sm:gap-6">
+          {/* Script Queue (Horizontal strip on phones, vertical sidebar on desktop) */}
+          <div className="lg:col-span-4 flex lg:flex-col gap-2.5 overflow-x-auto lg:overflow-visible no-scrollbar pb-1 lg:pb-0">
             {writtenAttempts.length === 0 ? (
-              <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center text-xs text-slate-500">
+              <div className="bg-white rounded-2xl p-8 border border-slate-200 text-center text-xs text-slate-500 w-full">
                 No written scripts submitted yet.
               </div>
             ) : (
@@ -240,7 +240,7 @@ export const AdminWrittenGradingAndDiagnostics: React.FC = () => {
                   key={att.attemptId}
                   type="button"
                   onClick={() => setSelectedAttemptId(att.attemptId)}
-                  className={`w-full text-left p-4 rounded-2xl border transition cursor-pointer ${
+                  className={`min-w-[240px] lg:min-w-0 lg:w-full text-left p-3.5 sm:p-4 rounded-2xl border transition shrink-0 cursor-pointer ${
                     selectedAttempt?.attemptId === att.attemptId
                       ? 'bg-indigo-50 border-indigo-400 shadow-xs'
                       : 'bg-white border-slate-200 hover:border-indigo-300'

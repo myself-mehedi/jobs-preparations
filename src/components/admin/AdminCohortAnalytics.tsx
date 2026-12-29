@@ -10,7 +10,6 @@ import {
   YAxis,
 } from 'recharts';
 import { AlertOctagon, Award, BarChart3, Trophy, Users } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext';
 import { usePortalData } from '../../context/PortalDataContext';
 import { computeMostMissedQuestions } from '../../lib/portalService';
 import { MostMissedQuestionStat } from '../../types/portal';
@@ -18,7 +17,6 @@ import { classifyMeritZone } from '../../utils/examEngine';
 import { RichMathText } from '../common/RichMathText';
 
 export const AdminCohortAnalytics: React.FC = () => {
-  const { backendMode } = useAuth();
   const { allUsers, exams, attempts, allProgress } = usePortalData();
   const [mostMissed, setMostMissed] = useState<MostMissedQuestionStat[]>([]);
   const [loadingMissed, setLoadingMissed] = useState(false);
@@ -92,7 +90,7 @@ export const AdminCohortAnalytics: React.FC = () => {
   useEffect(() => {
     let cancelled = false;
     setLoadingMissed(true);
-    computeMostMissedQuestions(backendMode, attempts, exams)
+    computeMostMissedQuestions(attempts, exams)
       .then((res) => {
         if (!cancelled) setMostMissed(res);
       })
@@ -102,7 +100,7 @@ export const AdminCohortAnalytics: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [backendMode, attempts, exams]);
+  }, [attempts, exams]);
 
   const meritZoneCount = leaderboard.filter((r) => r.avgPct >= 81).length;
   const cohortAvgPct =
@@ -170,12 +168,12 @@ export const AdminCohortAnalytics: React.FC = () => {
         <div className="lg:col-span-6 bg-white rounded-2xl p-5 border border-slate-200 shadow-xs">
           <h2 className="text-sm font-extrabold text-slate-900">Average Score (%) per Mock Test</h2>
           <p className="text-xs text-slate-500 mb-4">Benchmarked against 50% Statutory Pass &amp; 81% Safe Merit</p>
-          <div className="h-64">
+          <div className="h-56 sm:h-64">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={mockAverageData} margin={{ top: 10, right: 16, left: -12, bottom: 5 }}>
+              <BarChart data={mockAverageData} margin={{ top: 10, right: 8, left: -18, bottom: 5 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#475569' }} />
-                <YAxis domain={[0, 100]} unit="%" tick={{ fontSize: 11, fill: '#475569' }} />
+                <XAxis dataKey="name" tick={{ fontSize: 10, fill: '#475569' }} />
+                <YAxis domain={[0, 100]} unit="%" tick={{ fontSize: 10, fill: '#475569' }} />
                 <Tooltip />
                 <ReferenceLine y={81} stroke="#059669" strokeDasharray="4 4" />
                 <ReferenceLine y={50} stroke="#f59e0b" strokeDasharray="4 4" />
