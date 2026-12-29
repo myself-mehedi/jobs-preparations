@@ -4,6 +4,7 @@ import {
   Database,
   Edit3,
   Eye,
+  FileCode2,
   Plus,
   Save,
   Sparkles,
@@ -33,7 +34,11 @@ import {
 } from '../../utils/importParsers';
 import { RichMathText } from '../common/RichMathText';
 
-export const AdminExamBuilder: React.FC = () => {
+interface AdminExamBuilderProps {
+  onOpenHtmlImporter?: () => void;
+}
+
+export const AdminExamBuilder: React.FC<AdminExamBuilderProps> = ({ onOpenHtmlImporter }) => {
   const { user } = useAuth();
   const { batches, exams, onSaveExam, onDeleteExam, onSeedBbsPack } = usePortalData();
 
@@ -760,6 +765,16 @@ export const AdminExamBuilder: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap gap-2">
+          {onOpenHtmlImporter && (
+            <button
+              type="button"
+              onClick={onOpenHtmlImporter}
+              className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+            >
+              <FileCode2 className="w-4 h-4 text-amber-400" />
+              Import HTML Mock
+            </button>
+          )}
           <button
             type="button"
             onClick={handleSeedPack}

@@ -6,6 +6,7 @@ import {
   BookOpen,
   ClipboardCheck,
   FileCheck2,
+  FileCode2,
   GraduationCap,
   LayoutDashboard,
   LogOut,
@@ -27,9 +28,10 @@ import { AdminExamBuilder } from './components/admin/AdminExamBuilder';
 import { AdminStudentBatchManager } from './components/admin/AdminStudentBatchManager';
 import { AdminWrittenGradingAndDiagnostics } from './components/admin/AdminWrittenGradingAndDiagnostics';
 import { AdminCohortAnalytics } from './components/admin/AdminCohortAnalytics';
+import { AdminHtmlImporterHub } from './components/admin/AdminHtmlImporterHub';
 
 type StudentTab = 'dashboard' | 'roadmap' | 'arena' | 'analytics' | 'resources';
-type AdminTab = 'analytics' | 'exams' | 'students' | 'grading';
+type AdminTab = 'analytics' | 'importer' | 'exams' | 'students' | 'grading';
 type PortalSide = 'app' | 'admin';
 
 function readSideFromPath(): PortalSide {
@@ -103,9 +105,10 @@ const AuthenticatedShell: React.FC = () => {
 
   const adminNav: Array<{ id: AdminTab; label: string; shortLabel: string; icon: React.ElementType; badge?: number }> = [
     { id: 'analytics', label: 'Cohort Analytics', shortLabel: 'Cohort', icon: BarChart3 },
-    { id: 'exams', label: 'Exam & Q Builder', shortLabel: 'Exams', icon: Sparkles },
-    { id: 'grading', label: 'Grading & Diagnostics', shortLabel: 'Grade', icon: ClipboardCheck, badge: pendingGradingCount },
-    { id: 'students', label: 'Students & Batches', shortLabel: 'Students', icon: Users },
+    { id: 'importer', label: 'HTML Importer', shortLabel: 'Import', icon: FileCode2 },
+    { id: 'exams', label: 'Exam Builder', shortLabel: 'Exams', icon: Sparkles },
+    { id: 'grading', label: 'Grading & Guides', shortLabel: 'Grade', icon: ClipboardCheck, badge: pendingGradingCount },
+    { id: 'students', label: 'Students', shortLabel: 'Users', icon: Users },
   ];
 
   const handleSwitchPortalSide = (side: PortalSide) => {
@@ -313,7 +316,8 @@ const AuthenticatedShell: React.FC = () => {
         ) : (
           <>
             {adminTab === 'analytics' && <AdminCohortAnalytics />}
-            {adminTab === 'exams' && <AdminExamBuilder />}
+            {adminTab === 'importer' && <AdminHtmlImporterHub />}
+            {adminTab === 'exams' && <AdminExamBuilder onOpenHtmlImporter={() => handleSelectAdminTab('importer')} />}
             {adminTab === 'grading' && <AdminWrittenGradingAndDiagnostics />}
             {adminTab === 'students' && <AdminStudentBatchManager />}
           </>
@@ -326,7 +330,7 @@ const AuthenticatedShell: React.FC = () => {
           aria-label="Mobile Navigation"
           className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-[0_-4px_16px_rgba(15,23,42,0.06)] pb-safe"
         >
-          <div className={`grid ${activeSide === 'app' ? 'grid-cols-5' : 'grid-cols-4'} max-w-lg mx-auto px-1 pt-1.5`}>
+          <div className="grid grid-cols-5 max-w-lg mx-auto px-1 pt-1.5">
             {activeSide === 'app'
               ? studentNav.map((item) => {
                   const Icon = item.icon;
